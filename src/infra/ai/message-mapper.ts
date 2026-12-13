@@ -10,6 +10,21 @@ import type {
   SystemModelMessage,
 } from "ai";
 
+export function mapPrompt(messages: Message[], systemPrompt?: string) {
+  const instructions: SystemModelMessage[] = systemPrompt
+    ? [{ role: "system", content: systemPrompt }]
+    : [];
+  const history: Exclude<ModelMessage, SystemModelMessage>[] = [];
+  for (const message of mapMessages(messages)) {
+    if (message.role === "system") {
+      instructions.push(message);
+    } else {
+      history.push(message);
+    }
+  }
+  return { messages: history, instructions: instructions.length > 0 ? instructions : undefined };
+}
+
 export function mapMessages(messages: Message[]): ModelMessage[] {
   const flatMessages = messages.flatMap((m) => {
     // 1. User Message

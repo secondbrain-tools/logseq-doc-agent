@@ -1,10 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { mapMessages } from "./message-mapper";
+import { mapMessages, mapPrompt } from "./message-mapper";
 import type { Message } from "../../domain/chat/types";
-// @ts-ignore
-import { streamText } from "ai";
-// @ts-ignore
-import { createOpenAI } from "@ai-sdk/openai";
+import { simulateReadableStream, streamText } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 
 describe("mapMessages", () => {
   it("should map user messages correctly", () => {
@@ -151,26 +149,39 @@ describe("mapMessages", () => {
       },
     ];
 
-    const coreMessages = mapMessages(input);
+    const model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "text-start", id: "text" },
+            { type: "text-delta", id: "text", delta: "Done" },
+            { type: "text-end", id: "text" },
+            {
+              type: "finish",
+              finishReason: { unified: "stop", raw: undefined },
+              usage: {
+                inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined },
+                outputTokens: { total: 1, text: 1, reasoning: undefined },
+              },
+            },
+          ],
+        }),
+      }),
+    });
 
-    // Mock OpenAI provider
-    const openai = createOpenAI({ apiKey: "test" });
+    const result = streamText({ model, ...mapPrompt(input, "Agent prompt") });
 
-    // We expect this to throw APICallError (401) but NOT TypeValidationError
-    try {
-      const result = streamText({
-        model: openai("gpt-4o"),
-        messages: coreMessages as any[],
-        // maxSteps: 1 removed as it is not in CallSettings
-      });
-      for await (const _chunk of result.fullStream) {
-      }
-    } catch (e: any) {
-      // It should fail on API key, not validation
-      if (e.name === "AI_TypeValidationError") {
-        throw e; // Fail test if validation fails
-      }
-      // Ignore other errors (APICallError)
-    }
+    await expect(result.text).resolves.toBe("Done");
+    expect(model.doStreamCalls[0].prompt.map(({ role }) => role)).toEqual([
+      "system",
+      "system",
+      "user",
+      "assistant",
+      "tool",
+    ]);
+    expect(model.doStreamCalls[0].prompt.slice(0, 2)).toEqual([
+      { role: "system", content: "Agent prompt" },
+      { role: "system", content: "Act helpful" },
+    ]);
   });
 });

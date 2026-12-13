@@ -139,7 +139,6 @@ export class AgentRunner {
       model: this.model,
       messages: messages,
       tools: tools,
-      maxSteps: 1,
       ...this.options, // Spread extra options (providerOptions, reasoning, etc)
     };
 
@@ -206,7 +205,6 @@ export class AgentRunner {
       model: this.model,
       messages: messages,
       tools: tools,
-      maxSteps: 1,
       ...this.options, // Spread extra options (providerOptions, reasoning, etc)
     };
 
@@ -214,7 +212,7 @@ export class AgentRunner {
 
     const result = streamText(options as any);
 
-    const reader = result.fullStream.getReader();
+    const reader = result.stream.getReader();
     let accumulatedText = "";
     const accumulatedToolCalls: any[] = [];
 
@@ -222,19 +220,17 @@ export class AgentRunner {
       const { done, value } = await reader.read();
       if (done) break;
 
-      const type = (value as any).type;
-
-      if (type === "reasoning") {
+      if (value.type === "reasoning-delta") {
         console.log("[AgentRunner] Streamed reasoning chunk:", value);
       }
 
       // Forward everything to client
       controller.enqueue(value);
 
-      if (type === "tool-call") {
+      if (value.type === "tool-call") {
         accumulatedToolCalls.push(value);
-      } else if (type === "text-delta") {
-        accumulatedText += (value as any).textDelta;
+      } else if (value.type === "text-delta") {
+        accumulatedText += value.text;
       }
     }
 
@@ -259,7 +255,7 @@ export class AgentRunner {
         type: "tool-call",
         toolCallId: tc.toolCallId,
         toolName: tc.toolName,
-        input: tc.args || {}, // Map args (from event) to input (for CoreMessage)
+        input: tc.input ?? tc.args ?? {},
       })),
     });
 

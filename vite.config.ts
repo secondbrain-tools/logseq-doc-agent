@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => ({
   resolve: mode === "test" ? { conditions: ["browser"] } : undefined,
   build: {
     outDir: "dist",
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         entryFileNames: "[name].js",
         chunkFileNames: "[name].js",
@@ -33,7 +33,7 @@ export default defineConfig(({ mode }) => ({
     },
     deps: {
       optimizer: {
-        web: {
+        client: {
           include: ["@logseq/libs"],
         },
       },

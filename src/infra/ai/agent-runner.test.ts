@@ -26,12 +26,12 @@ describe("AgentRunner", () => {
   it("should handle streaming mode correctly", async () => {
     // Mock streamText to return a stream of events
     const streamEvents = [
-      { type: "text-delta", textDelta: "Hello" },
-      { type: "text-delta", textDelta: " World" },
+      { type: "text-delta", text: "Hello" },
+      { type: "text-delta", text: " World" },
     ];
 
     mockStreamText.mockReturnValue({
-      fullStream: new ReadableStream({
+      stream: new ReadableStream({
         start(controller) {
           streamEvents.forEach((e) => controller.enqueue(e));
           controller.close();
@@ -142,14 +142,14 @@ describe("AgentRunner", () => {
   it("should execute tools and loop in streaming mode", async () => {
     // 1. Stream tool call
     mockStreamText.mockReturnValueOnce({
-      fullStream: new ReadableStream({
+      stream: new ReadableStream({
         start(controller) {
-          controller.enqueue({ type: "text-delta", textDelta: "Thinking..." });
+          controller.enqueue({ type: "text-delta", text: "Thinking..." });
           controller.enqueue({
             type: "tool-call",
             toolCallId: "tc2",
             toolName: "testTool",
-            args: { input: "xyz" }, // streamText events usually have args
+            input: { input: "xyz" },
           });
           controller.close();
         },
@@ -158,9 +158,9 @@ describe("AgentRunner", () => {
 
     // 2. Stream final response
     mockStreamText.mockReturnValueOnce({
-      fullStream: new ReadableStream({
+      stream: new ReadableStream({
         start(controller) {
-          controller.enqueue({ type: "text-delta", textDelta: "Done" });
+          controller.enqueue({ type: "text-delta", text: "Done" });
           controller.close();
         },
       }),
@@ -178,12 +178,12 @@ describe("AgentRunner", () => {
     }
 
     expect(receivedEvents).toHaveLength(4);
-    expect(receivedEvents[0]).toEqual({ type: "text-delta", textDelta: "Thinking..." });
+    expect(receivedEvents[0]).toEqual({ type: "text-delta", text: "Thinking..." });
     expect(receivedEvents[1]).toEqual({
       type: "tool-call",
       toolCallId: "tc2",
       toolName: "testTool",
-      args: { input: "xyz" },
+      input: { input: "xyz" },
     });
     expect(receivedEvents[2]).toEqual({
       type: "tool-result",
@@ -191,10 +191,14 @@ describe("AgentRunner", () => {
       toolName: "testTool",
       result: "tool_result_value",
     });
-    expect(receivedEvents[3]).toEqual({ type: "text-delta", textDelta: "Done" });
+    expect(receivedEvents[3]).toEqual({ type: "text-delta", text: "Done" });
 
-    expect(mockToolsMap.testTool.execute).toHaveBeenCalled();
+    expect(mockToolsMap.testTool.execute).toHaveBeenCalledWith(
+      { input: "xyz" },
+      expect.any(Object),
+    );
     expect(mockStreamText).toHaveBeenCalledTimes(2);
+    expect(mockStreamText.mock.calls[1][0].messages[0].content[0].input).toEqual({ input: "xyz" });
   });
 
   it("should stop looping after MAX_LOOPS", async () => {

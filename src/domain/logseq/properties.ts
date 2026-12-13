@@ -62,7 +62,7 @@ export function filterProperties(content: string, patterns: string[]): [string, 
  * to the AI or rendering as prompt text. Only operational metadata that
  * has no instructional value should appear here.
  */
-export const LDA_PROPERTIES_FILTERED_FROM_CONTENT = [
+const LDA_PROPERTIES_FILTERED_FROM_CONTENT = [
   LDA_EVALUATION_PROPERTY,
   LDA_MERGE_PROPERTY,
 ] as const;
@@ -120,28 +120,6 @@ export function filterPropertyLinesFromContent(content: string): string {
   }
 
   return result.join("\n");
-}
-
-/**
- * Helper to parse header string back to properties object
- */
-export function parseProperties(header: string): Record<string, string> {
-  const props: Record<string, string> = {};
-  if (!header) return props;
-
-  const lines = header.split("\n");
-  const propRegex = LOGSEQ_PROPERTY_REGEX;
-
-  for (const line of lines) {
-    const stripped = line.trim();
-    const match = stripped.match(propRegex);
-    if (match) {
-      const key = match[1].trim();
-      const value = match[2].trim();
-      props[key] = value;
-    }
-  }
-  return props;
 }
 
 export function extractExistingMergeData(content: string): MergeEntity | null {

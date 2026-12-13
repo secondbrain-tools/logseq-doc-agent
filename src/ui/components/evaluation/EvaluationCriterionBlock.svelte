@@ -3,14 +3,15 @@ import { slide } from "svelte/transition";
 import type { CriterionResult, BlockEvaluation, Issue } from "../../../domain/evaluation/entity";
 import EvaluationScore from "./EvaluationScore.svelte";
 import EvaluationIssueBlock from "./EvaluationIssueBlock.svelte";
+import EvaluationIssueTitleList from "./EvaluationIssueTitleList.svelte";
 import { ICONS } from "../../icons";
 import { genericClick } from "./evaluation-review-logic";
+import { chevronIcon, confidenceBadgeClass } from "./criterion-block-logic";
 
 let {
   criterion,
   criterionIdx,
   categoryName,
-  categoryIdx,
   defaultExpanded = false,
   blockId = undefined,
   preCommitmentEnabled = false,
@@ -25,7 +26,6 @@ let {
   criterion: CriterionResult;
   criterionIdx: number;
   categoryName: string;
-  categoryIdx: number;
   defaultExpanded?: boolean;
   accordionMode?: boolean;
   isExpandedInAccordion?: boolean;
@@ -75,7 +75,7 @@ function handleIssueClick(issue: Issue, issueIdx: number) {
   >
     <div style="display: flex; align-items: center; gap: 4px;">
       <span class="lda-accordion-icon">
-        {@html isExpanded ? ICONS.chevronDown : ICONS.chevronRight}
+        {@html chevronIcon(isExpanded)}
       </span>
       <span class="lda-criterion-name font-semibold" style="font-size: 13px;"
         >{criterion.criterion_id}</span
@@ -84,10 +84,7 @@ function handleIssueClick(issue: Issue, issueIdx: number) {
     <div style="display: flex; align-items: center; gap: 6px;">
       <EvaluationScore rating={criterion.score} showValue={false} size="sm" />
       {#if criterion.confidence !== undefined}
-        <span
-          class="lda-confidence-badge {criterion.confidence < 60 ? 'lda-confidence-low' : ''}"
-          title="AI Confidence Score"
-        >
+        <span class="lda-confidence-badge {confidenceBadgeClass(criterion.confidence)}" title="AI Confidence Score">
           {criterion.confidence}%
         </span>
       {/if}
@@ -111,32 +108,7 @@ function handleIssueClick(issue: Issue, issueIdx: number) {
           >
 
           {#if compactIssueList}
-            <!-- Compact mode: clickable issue titles only -->
-            <div class="lda-issue-title-list">
-              {#each criterion.issues as issue, issueIdx}
-                {@const isDone = issue.user_feedback?.some((fb) => fb.type === "done") || false}
-                <button
-                  type="button"
-                  class="lda-issue-title-btn {isDone ? 'lda-issue-title-done' : ''}"
-                  use:genericClick={() => handleIssueClick(issue, issueIdx)}
-                >
-                  <span class="lda-issue-title-text">{issue.description}</span>
-                  <div class="lda-issue-title-meta">
-                    {#if isDone}
-                      <span class="lda-issue-done-badge">✓</span>
-                    {:else if issue.impact && issue.impact !== "low"}
-                      <span
-                        class="lda-impact-tag lda-impact-{issue.impact}"
-                        title={issue.impact === "high" ? "High Impact" : "Medium Impact"}
-                        aria-label={issue.impact === "high" ? "High Impact" : "Medium Impact"}
-                        >{issue.impact === "high" ? "H" : "M"}</span
-                      >
-                    {/if}
-                    {@html ICONS.chevronRight}
-                  </div>
-                </button>
-              {/each}
-            </div>
+            <EvaluationIssueTitleList issues={criterion.issues} onIssueClick={handleIssueClick} />
           {:else}
             <!-- Full mode: inline issue blocks -->
             <div class="lda-issues-list flex flex-col gap-3">
@@ -145,8 +117,6 @@ function handleIssueClick(issue: Issue, issueIdx: number) {
                   {issue}
                   {issueIdx}
                   criterionId={criterion.criterion_id}
-                  {criterionIdx}
-                  {categoryIdx}
                   {uniqueId}
                   {blockId}
                   {preCommitmentEnabled}

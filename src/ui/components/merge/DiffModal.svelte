@@ -7,6 +7,11 @@ import InlineDiff from "./InlineDiff.svelte";
 import PreviewPane from "./PreviewPane.svelte";
 import TreeDiffItem from "./TreeDiffItem.svelte";
 import { SvelteSet } from "svelte/reactivity";
+import {
+  buildTreeEdits,
+  collectConflictUuids,
+  collectSubtreeUuids,
+} from "./tree-edits";
 
 let {
   isOpen,
@@ -48,42 +53,32 @@ function getInitialPreviewState() {
 // Preview toggle (show/hide right pane + center tools)
 let showPreview = $state(getInitialPreviewState());
 
-// Initialize content when data arrives (effect)
+function syncTree() {
+  // If the tree changed or we just opened, update activeTree
+  // Simple check: if activeTree is empty or different ref
+  if (activeTree === mergeTree) return;
+  activeTree = mergeTree as MergeTreeItem[];
+  treeEdits = buildTreeEdits(activeTree);
+  // Expand only blocks with conflicts by default
+  for (const uuid of collectConflictUuids(activeTree)) {
+    expandedIds.add(uuid);
+  }
+}
+
+function syncOnOpen() {
+  if (mergeTree && mergeTree.length > 0) {
+    syncTree();
+  } else if (mergeData && activeTree.length === 0) {
+    // Single block fallback, only if tree is empty
+    editContent = mergeData.currentContent || "";
+  }
+}
+
+// Initialize content when data arrives (effect).
+// On close we keep state, so it doesn't flash empty during the close animation.
 $effect(() => {
   if (isOpen) {
-    // Always update if we have a tree
-    if (mergeTree && mergeTree.length > 0) {
-      // If the tree changed or we just opened, update activeTree
-      // Simple check: if activeTree is empty or different ref
-      if (activeTree !== mergeTree) {
-        activeTree = mergeTree;
-
-        // Initialize edits map & toggle state
-        const edits: Record<string, string> = {};
-        for (const item of activeTree) {
-          // Expand only blocks with conflicts by default
-          if (item.mergeData) {
-            expandedIds.add(item.uuid);
-          }
-
-          if (item.mergeData) {
-            edits[item.uuid] = item.mergeData.currentContent || item.content || "";
-          } else {
-            edits[item.uuid] = item.content;
-          }
-        }
-        treeEdits = edits;
-      }
-    } else if (mergeData) {
-      // Single block fallback
-      // Only if tree is empty
-      if (activeTree.length === 0) {
-        editContent = mergeData.currentContent || "";
-      }
-    }
-  } else {
-    // Reset on close? Or keep for cache?
-    // Let's keep it simple and not clear, so it doesn't flash empty on close anim
+    syncOnOpen();
   }
 });
 
@@ -108,33 +103,23 @@ function handleTreeChange(uuid: string, newContent: string) {
   treeEdits = { ...treeEdits, [uuid]: newContent };
 }
 
-function handleToggle(uuid: string, recursive: boolean = false) {
-  console.log("[DiffModal] handleToggle called for:", uuid, "recursive:", recursive);
-
-  const isExpanding = !expandedIds.has(uuid);
-
+function setExpanded(uuid: string, isExpanding: boolean) {
   if (isExpanding) {
     expandedIds.add(uuid);
   } else {
     expandedIds.delete(uuid);
   }
+}
+
+function handleToggle(uuid: string, recursive: boolean = false) {
+  console.log("[DiffModal] handleToggle called for:", uuid, "recursive:", recursive);
+
+  const isExpanding = !expandedIds.has(uuid);
+  setExpanded(uuid, isExpanding);
 
   if (recursive) {
-    const startIndex = activeTree.findIndex((i) => i.uuid === uuid);
-    if (startIndex !== -1) {
-      const startItem = activeTree[startIndex];
-      for (let i = startIndex + 1; i < activeTree.length; i++) {
-        const current = activeTree[i];
-        if (current.level > startItem.level) {
-          if (isExpanding) {
-            expandedIds.add(current.uuid);
-          } else {
-            expandedIds.delete(current.uuid);
-          }
-        } else {
-          break;
-        }
-      }
+    for (const id of collectSubtreeUuids(activeTree, uuid)) {
+      setExpanded(id, isExpanding);
     }
   }
 
@@ -204,6 +189,59 @@ function handleReplaceRequest(uuid: string, source: "original" | "new", subtree:
 }
 </script>
 
+{#snippet treeMode()}
+  <!-- Tree Edit Mode -->
+  <div class="tree-diff-container" class:centered={!showPreview}>
+    <!-- Global Headers -->
+    <div class="tree-header-row">
+      <div class="col-input">Changes</div>
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="col-preview-toggle"
+        class:active={showPreview}
+        use:genericClick={handleTogglePreview}
+      >
+        <span class="toggle-icon">{showPreview ? "👁" : "👁‍🗨"}</span>
+        <span>Preview</span>
+      </div>
+    </div>
+
+    {#each activeTree as item (item.uuid)}
+      <TreeDiffItem
+        {item}
+        {showPreview}
+        currentContent={treeEdits[item.uuid]}
+        isExpanded={expandedIds.has(item.uuid)}
+        onToggle={handleToggle}
+        onContentChange={handleTreeChange}
+        onReplaceRequest={handleReplaceRequest}
+      />
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet singleMode()}
+  <!-- Single Block Edit -->
+  <div class="single-edit-layout" class:centered={!showPreview}>
+    <div class="single-edit-col">
+      <InlineDiff
+        originalContent={mergeData?.base || ""}
+        modifiedContent={mergeData?.currentContent || ""}
+        mode="words"
+        onContentChange={(newContent) => {
+          editContent = newContent;
+        }}
+      />
+    </div>
+    {#if showPreview}
+      <div class="single-edit-col">
+        <PreviewPane content={editContent} originalContent={mergeData?.base || ""} />
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 <Modal
   {isOpen}
   title="Merge Diff"
@@ -216,54 +254,9 @@ function handleReplaceRequest(uuid: string, source: "original" | "new", subtree:
     <div class="lda-diff-editor-wrapper">
       {#if isOpen}
         {#if activeTree.length > 0}
-          <!-- Tree Edit Mode -->
-          <div class="tree-diff-container" class:centered={!showPreview}>
-            <!-- Global Headers -->
-            <div class="tree-header-row">
-              <div class="col-input">Changes</div>
-              <!-- svelte-ignore a11y_click_events_have_key_events -->
-              <!-- svelte-ignore a11y_no_static_element_interactions -->
-              <div
-                class="col-preview-toggle"
-                class:active={showPreview}
-                use:genericClick={handleTogglePreview}
-              >
-                <span class="toggle-icon">{showPreview ? "👁" : "👁‍🗨"}</span>
-                <span>Preview</span>
-              </div>
-            </div>
-
-            {#each activeTree as item (item.uuid)}
-              <TreeDiffItem
-                {item}
-                {showPreview}
-                currentContent={treeEdits[item.uuid]}
-                isExpanded={expandedIds.has(item.uuid)}
-                onToggle={handleToggle}
-                onContentChange={handleTreeChange}
-                onReplaceRequest={handleReplaceRequest}
-              />
-            {/each}
-          </div>
+          {@render treeMode()}
         {:else if mergeData}
-          <!-- Single Block Edit -->
-          <div class="single-edit-layout" class:centered={!showPreview}>
-            <div class="single-edit-col">
-              <InlineDiff
-                originalContent={mergeData.base || ""}
-                modifiedContent={mergeData.currentContent || ""}
-                mode="words"
-                onContentChange={(newContent) => {
-                  editContent = newContent;
-                }}
-              />
-            </div>
-            {#if showPreview}
-              <div class="single-edit-col">
-                <PreviewPane content={editContent} originalContent={mergeData.base || ""} />
-              </div>
-            {/if}
-          </div>
+          {@render singleMode()}
         {/if}
       {/if}
     </div>

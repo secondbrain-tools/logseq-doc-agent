@@ -1,10 +1,59 @@
 import type { IChatlogRepository } from "../../application/ports/chatlog-repository";
-import type { LogseqApi } from "../../application/ports/logseq-ports";
+import type { IAsyncStorage, LogseqApi } from "../../application/ports/logseq-ports";
 import type { Message } from "../../domain/chat/types";
 import type { ChatlogMetadata, ChatlogEntry } from "../../domain/chatlog/types";
 import { CHATLOG_PROPERTIES } from "../../domain/chatlog/types";
 import { LOGSEQ_PROPERTY_START_REGEX } from "../../domain/logseq/properties";
 import type { BlockEntity } from "@logseq/libs/dist/LSPlugin.user";
+
+/** Minimal property bag shape for case-variant key lookups */
+type ChatlogProperties = Record<string, string | undefined>;
+
+/** Minimal shape of a simple-query result row (block or page) */
+interface ChatlogQueryResult {
+  originalName?: string;
+  name?: string;
+  "original-name"?: string;
+  page?: {
+    originalName?: string;
+    name?: string;
+    "original-name"?: string;
+  };
+}
+
+/** Minimal page shape needed to build chatlog metadata */
+interface ChatlogPageLike {
+  createdAt?: string | number | Date;
+  updatedAt?: string | number | Date;
+  properties?: ChatlogProperties;
+}
+
+const MESSAGE_ROLES = ["user", "assistant", "system", "tool"];
+
+/**
+ * Get a property value by key, trying the dash/underscore key variants Logseq uses
+ */
+function getPageProp(obj: ChatlogProperties | undefined, key: string): string | undefined {
+  if (!obj) return undefined;
+  return obj[key] || obj[key.replace(/\./g, "-")] || obj[key.replace(/\./g, "_")];
+}
+
+/**
+ * ISO timestamp of the given value, or the current time when it is falsy
+ */
+function toIsoTimestamp(value: string | number | Date | undefined): string {
+  return value ? new Date(value).toISOString() : new Date().toISOString();
+}
+
+/**
+ * First truthy string among the candidates, or null
+ */
+function firstNonEmpty(...values: Array<string | undefined>): string | null {
+  for (const value of values) {
+    if (value) return value;
+  }
+  return null;
+}
 
 /**
  * Logseq implementation of ChatlogRepository
@@ -76,56 +125,90 @@ export class LogseqChatlogRepository implements IChatlogRepository {
     provider: string,
   ): Promise<void> {
     // First, try to find existing page by ID property
-    let pageName = await this.findPageById(id);
+    const pageName = await this.findPageById(id);
     const desiredPageName = `${this.getChatlogsPath()}/${title}`;
 
     // Save messages to JSON file
-    // Prefer graph-specific storage (Assets), fallback to global plugin storage
     const jsonFilePath = `chatlogs/${id}.json`;
-    const jsonData = {
+    await this.persistChatlogJson(jsonFilePath, {
       id,
       title,
       model,
       provider,
       messages,
       updated: new Date().toISOString(),
-    };
+    });
 
+    // Create or update page with metadata and clickable link
+    const resolvedPageName = await this.resolveChatlogPage(id, pageName, desiredPageName);
+    await this.updatePageProperties(resolvedPageName, model, provider);
+
+    // Add/update the clickable link block (first block after properties)
+    const linkContent = `📁 [[../assets/storages/logseq-doc-agent/${jsonFilePath}][View chatlog data (${messages.length} messages)]]`;
+    await this.updateChatlogLinkBlock(resolvedPageName, linkContent);
+  }
+
+  /**
+   * Save the chatlog JSON to graph storage (preferred) or plugin storage
+   */
+  private async persistChatlogJson(jsonFilePath: string, jsonData: unknown): Promise<void> {
+    // Prefer graph-specific storage (Assets), fallback to global plugin storage
     const storage = this.logseqApi.getGraphStorage?.() || this.logseqApi.getPluginStorage?.();
 
-    if (storage) {
-      try {
-        await storage.setItem(jsonFilePath, JSON.stringify(jsonData, null, 2));
-        console.log(`[LogseqChatlogRepository] Saved chatlog JSON to ${jsonFilePath}`);
-      } catch (e) {
-        console.error("[LogseqChatlogRepository] Error saving JSON file:", e);
-      }
-    } else {
+    if (!storage) {
       console.warn(
         "[LogseqChatlogRepository] Storage not available, chatlog data will not be persisted to file",
       );
+      return;
     }
 
-    // Create or update page with metadata and clickable link
+    try {
+      await storage.setItem(jsonFilePath, JSON.stringify(jsonData, null, 2));
+      console.log(`[LogseqChatlogRepository] Saved chatlog JSON to ${jsonFilePath}`);
+    } catch (e) {
+      console.error("[LogseqChatlogRepository] Error saving JSON file:", e);
+    }
+  }
+
+  /**
+   * Create the chatlog page when missing, rename it when the title changed
+   */
+  private async resolveChatlogPage(
+    id: string,
+    pageName: string | null,
+    desiredPageName: string,
+  ): Promise<string> {
     if (!pageName) {
       console.log("[LogseqChatlogRepository] Creating new page for chatlog");
-      pageName = desiredPageName;
       await this.logseqApi.createPage(
-        pageName,
+        desiredPageName,
         {
           [CHATLOG_PROPERTIES.ID]: id,
         },
         { createFirstBlock: false, redirect: false },
       );
-    } else if (pageName !== desiredPageName) {
+      return desiredPageName;
+    }
+
+    if (pageName !== desiredPageName) {
       console.log(
         `[LogseqChatlogRepository] Renaming chatlog page from "${pageName}" to "${desiredPageName}"`,
       );
       await this.logseqApi.renamePage(pageName, desiredPageName, { silent: true });
-      pageName = desiredPageName;
+      return desiredPageName;
     }
 
-    // Update page properties
+    return pageName;
+  }
+
+  /**
+   * Update the page properties for model/provider/updated timestamp
+   */
+  private async updatePageProperties(
+    pageName: string,
+    model: string,
+    provider: string,
+  ): Promise<void> {
     try {
       await this.logseqApi.upsertPageProperty(
         pageName,
@@ -137,24 +220,23 @@ export class LogseqChatlogRepository implements IChatlogRepository {
     } catch (e) {
       console.error("[LogseqChatlogRepository] Error updating page properties:", e);
     }
+  }
 
-    // Add/update the clickable link block (first block after properties)
+  /**
+   * Update the existing link block, or append a new one
+   */
+  private async updateChatlogLinkBlock(pageName: string, linkContent: string): Promise<void> {
     const existingBlocks = await this.logseqApi.getPageBlocksTree(pageName);
-    const linkContent = `📁 [[../assets/storages/logseq-doc-agent/${jsonFilePath}][View chatlog data (${messages.length} messages)]]`;
 
     // Find or create a block with the link
-    let linkBlockExists = false;
     for (const block of existingBlocks) {
       if (block.content?.includes("View chatlog data") || block.content?.includes("📁")) {
         await this.logseqApi.updateBlock(block.uuid, linkContent);
-        linkBlockExists = true;
-        break;
+        return;
       }
     }
 
-    if (!linkBlockExists) {
-      await this.logseqApi.appendBlockInPage(pageName, linkContent);
-    }
+    await this.logseqApi.appendBlockInPage(pageName, linkContent);
   }
 
   /**
@@ -174,22 +256,31 @@ export class LogseqChatlogRepository implements IChatlogRepository {
     }
 
     // Extract title from page name (remove the chatlogs/ prefix)
-    const chatlogsPath = this.getChatlogsPath();
-    const title = pageName.replace(`${chatlogsPath}/`, "");
+    const title = pageName.replace(`${this.getChatlogsPath()}/`, "");
 
-    // Helper to get property case-insensitively/normalized
-    const getProp = (obj: any, key: string) => {
-      if (!obj) return undefined;
-      return obj[key] || obj[key.replace(/\./g, "-")] || obj[key.replace(/\./g, "_")];
-    };
+    const messages = await this.loadChatlogMessages(id, pageName);
+    return { metadata: this.buildChatlogMetadata(id, title, page, messages), messages };
+  }
 
-    const props = page.properties || {};
+  /**
+   * Load messages from the JSON file, falling back to legacy block parsing
+   */
+  private async loadChatlogMessages(id: string, pageName: string): Promise<Message[]> {
+    const messages = await this.loadMessagesFromJson(`chatlogs/${id}.json`);
+    if (messages.length > 0) {
+      return messages;
+    }
 
-    // Try to load from JSON file first
-    let messages: Message[] = [];
-    const jsonFilePath = `chatlogs/${id}.json`;
+    // Fallback to block parsing if no JSON file found (legacy chatlogs)
+    console.log("[LogseqChatlogRepository] Falling back to block parsing for legacy chatlog");
+    const blocks = await this.logseqApi.getPageBlocksTree(pageName);
+    return this.parseBlocksToMessages(blocks);
+  }
 
-    // Try graph storage first, then plugin storage
+  /**
+   * Read messages from the JSON file, trying graph storage first, then plugin storage
+   */
+  private async loadMessagesFromJson(jsonFilePath: string): Promise<Message[]> {
     const storages = [
       this.logseqApi.getGraphStorage?.(),
       this.logseqApi.getPluginStorage?.(),
@@ -197,107 +288,67 @@ export class LogseqChatlogRepository implements IChatlogRepository {
 
     for (const storage of storages) {
       if (!storage) continue;
-      try {
-        const jsonContent = await storage.getItem(jsonFilePath);
-        if (jsonContent) {
-          const jsonData = JSON.parse(jsonContent);
-          messages = jsonData.messages || [];
-          console.log(
-            `[LogseqChatlogRepository] Loaded ${messages.length} messages from JSON file`,
-          );
-          break; // Found it, stop searching
-        }
-      } catch (e) {
-        console.error("[LogseqChatlogRepository] Error loading JSON file:", e);
+      const messages = await this.readMessagesFromStorage(storage, jsonFilePath);
+      if (messages) return messages;
+    }
+    return [];
+  }
+
+  /**
+   * Read and parse the chatlog JSON from one storage; null when the file is missing or invalid
+   */
+  private async readMessagesFromStorage(
+    storage: IAsyncStorage,
+    jsonFilePath: string,
+  ): Promise<Message[] | null> {
+    try {
+      const jsonContent = await storage.getItem(jsonFilePath);
+      if (!jsonContent) {
+        return null;
       }
-    }
 
-    // Fallback to block parsing if no JSON file found (legacy chatlogs)
-    if (messages.length === 0) {
-      console.log("[LogseqChatlogRepository] Falling back to block parsing for legacy chatlog");
-      const blocks = await this.logseqApi.getPageBlocksTree(pageName);
-      messages = this.parseBlocksToMessages(blocks);
+      const jsonData = JSON.parse(jsonContent);
+      const messages: Message[] = jsonData.messages || [];
+      console.log(`[LogseqChatlogRepository] Loaded ${messages.length} messages from JSON file`);
+      return messages;
+    } catch (e) {
+      console.error("[LogseqChatlogRepository] Error loading JSON file:", e);
+      return null;
     }
+  }
 
-    const metadata: ChatlogMetadata = {
+  /**
+   * Build chatlog metadata from a loaded page
+   */
+  private buildChatlogMetadata(
+    id: string,
+    title: string,
+    page: ChatlogPageLike,
+    messages: Message[],
+  ): ChatlogMetadata {
+    const props = page.properties || {};
+
+    return {
       id,
       title,
-      created: page.createdAt ? new Date(page.createdAt).toISOString() : new Date().toISOString(),
-      updated:
-        getProp(props, CHATLOG_PROPERTIES.UPDATED) ||
-        (page.updatedAt ? new Date(page.updatedAt).toISOString() : new Date().toISOString()),
+      created: toIsoTimestamp(page.createdAt),
+      updated: getPageProp(props, CHATLOG_PROPERTIES.UPDATED) || toIsoTimestamp(page.updatedAt),
       model: page.properties?.[CHATLOG_PROPERTIES.MODEL],
       provider: page.properties?.[CHATLOG_PROPERTIES.PROVIDER],
       messageCount: messages.length,
     };
-
-    return { metadata, messages };
   }
 
   /**
    * List all chatlogs with metadata
    */
   async listChatlogs(): Promise<ChatlogMetadata[]> {
-    const chatlogsPath = this.getChatlogsPath();
-
     // Query for all pages with the chatlog ID property
     const query = `(property :${CHATLOG_PROPERTIES.ID})`;
 
     try {
       const results = await this.logseqApi.q(query);
-      const chatlogs: ChatlogMetadata[] = [];
-
-      for (const result of results) {
-        if (!result) continue;
-
-        // Result might be a block (pre-block) or page
-        let pageName = result.originalName || result.name || result["original-name"];
-
-        if (result.page) {
-          pageName = result.page.originalName || result.page.name || result.page["original-name"];
-        }
-
-        if (!pageName) continue;
-
-        try {
-          // Fetch full page to get correct metadata (createdAt, updatedAt)
-          // The query result might be a block or incomplete page object
-          const page = await this.logseqApi.getPage(pageName);
-          if (!page) continue;
-
-          // Title is the page name without the chatlogs/ prefix
-          const title = pageName.split("/").pop() || pageName;
-
-          // ID is stored as a property
-          // Helper to get property case-insensitively/normalized
-          const getProp = (obj: any, key: string) => {
-            if (!obj) return undefined;
-            return obj[key] || obj[key.replace(/\./g, "-")] || obj[key.replace(/\./g, "_")]; // specific Logseq normalization sometimes
-          };
-
-          const props = page.properties || {};
-          const id = getProp(props, CHATLOG_PROPERTIES.ID) || pageName;
-
-          // Get block count for message count
-          const blocks = await this.logseqApi.getPageBlocksTree(pageName);
-
-          chatlogs.push({
-            id,
-            title,
-            created: page.createdAt
-              ? new Date(page.createdAt).toISOString()
-              : new Date().toISOString(),
-            updated:
-              getProp(props, CHATLOG_PROPERTIES.UPDATED) ||
-              (page.updatedAt ? new Date(page.updatedAt).toISOString() : new Date().toISOString()),
-            model: getProp(props, CHATLOG_PROPERTIES.MODEL),
-            provider: getProp(props, CHATLOG_PROPERTIES.PROVIDER),
-            messageCount: blocks.length,
-          });
-        } catch (e) {
-          console.error(`[LogseqChatlogRepository] Error processing chatlog page ${pageName}:`, e);
-        }
-      }
+      const chatlogs = await this.collectChatlogMetadata(results);
 
       // Sort by updated date, newest first
       chatlogs.sort((a, b) => new Date(b.updated).getTime() - new Date(a.updated).getTime());
@@ -307,6 +358,80 @@ export class LogseqChatlogRepository implements IChatlogRepository {
       console.error("[LogseqChatlogRepository] Error listing chatlogs:", error);
       return [];
     }
+  }
+
+  /**
+   * Build metadata for every query result page, skipping unusable rows
+   */
+  private async collectChatlogMetadata(results: ChatlogQueryResult[]): Promise<ChatlogMetadata[]> {
+    const chatlogs: ChatlogMetadata[] = [];
+
+    for (const result of results) {
+      const pageName = result ? this.chatlogPageNameFromResult(result) : null;
+      if (!pageName) continue;
+      await this.appendChatlogMetadata(chatlogs, pageName);
+    }
+
+    return chatlogs;
+  }
+
+  /**
+   * Resolve the page name from a query result row (block rows carry page metadata)
+   */
+  private chatlogPageNameFromResult(result: ChatlogQueryResult): string | null {
+    if (result.page) {
+      return firstNonEmpty(result.page.originalName, result.page.name, result.page["original-name"]);
+    }
+    return firstNonEmpty(result.originalName, result.name, result["original-name"]);
+  }
+
+  /**
+   * Fetch and append metadata for one chatlog page, logging per-page errors
+   */
+  private async appendChatlogMetadata(
+    chatlogs: ChatlogMetadata[],
+    pageName: string,
+  ): Promise<void> {
+    try {
+      const metadata = await this.buildChatlogMetadataFromPage(pageName);
+      if (metadata) {
+        chatlogs.push(metadata);
+      }
+    } catch (e) {
+      console.error(`[LogseqChatlogRepository] Error processing chatlog page ${pageName}:`, e);
+    }
+  }
+
+  /**
+   * Fetch the full page and block count for a chatlog page
+   */
+  private async buildChatlogMetadataFromPage(pageName: string): Promise<ChatlogMetadata | null> {
+    const page = await this.logseqApi.getPage(pageName);
+    if (!page) return null;
+
+    const blocks = await this.logseqApi.getPageBlocksTree(pageName);
+    return this.chatlogMetadataFromPage(pageName, page, blocks.length);
+  }
+
+  /**
+   * Assemble chatlog metadata from a fetched page
+   */
+  private chatlogMetadataFromPage(
+    pageName: string,
+    page: ChatlogPageLike,
+    messageCount: number,
+  ): ChatlogMetadata {
+    const props = page.properties || {};
+
+    return {
+      id: getPageProp(props, CHATLOG_PROPERTIES.ID) || pageName,
+      title: pageName.split("/").pop() || pageName,
+      created: toIsoTimestamp(page.createdAt),
+      updated: getPageProp(props, CHATLOG_PROPERTIES.UPDATED) || toIsoTimestamp(page.updatedAt),
+      model: getPageProp(props, CHATLOG_PROPERTIES.MODEL),
+      provider: getPageProp(props, CHATLOG_PROPERTIES.PROVIDER),
+      messageCount,
+    };
   }
 
   /**
@@ -388,49 +513,96 @@ export class LogseqChatlogRepository implements IChatlogRepository {
   /**
    * Parse block entities to Message objects
    */
-  private parseBlocksToMessages(blocks: any[]): Message[] {
+  private parseBlocksToMessages(blocks: BlockEntity[] | undefined): Message[] {
     const messages: Message[] = [];
+    if (blocks) {
+      this.collectBlockMessages(blocks, messages);
+    }
+    return messages;
+  }
 
-    const processBlock = (block: any) => {
-      if (!block.content) {
-        return;
-      }
-
-      const role = this.extractProperty(block.content, CHATLOG_PROPERTIES.ROLE);
-      if (role && ["user", "assistant", "system", "tool"].includes(role)) {
-        let content = this.extractContent(block.content);
-        // For tool messages, content might be empty if it only has parts, but we strictly require content string in Message type
-        if (!content && role === "tool") content = "";
-        const message: Message = {
-          id: block.uuid || Date.now().toString(),
-          role: role as Message["role"],
-          content,
-        };
-
-        // Extract parts if available
-        const partsJson = this.extractProperty(block.content, CHATLOG_PROPERTIES.PARTS);
-        if (partsJson) {
-          try {
-            message.parts = JSON.parse(partsJson);
-          } catch (e) {
-            console.warn("[LogseqChatlogRepository] Error parsing parts JSON:", e);
-          }
-        }
-
+  /**
+   * Walk the block tree, collecting message blocks into the output array
+   */
+  private collectBlockMessages(blocks: BlockEntity[], messages: Message[]): void {
+    for (const block of blocks) {
+      const message = this.messageFromBlock(block);
+      if (message) {
         messages.push(message);
       }
 
       // Process children
-      if (block.children && Array.isArray(block.children)) {
-        block.children.forEach(processBlock);
+      if (block.children) {
+        this.collectBlockMessages(block.children as BlockEntity[], messages);
       }
-    };
+    }
+  }
 
-    if (blocks) {
-      blocks.forEach(processBlock);
+  /**
+   * Build a Message from one block; null when the block is not a message
+   */
+  private messageFromBlock(block: BlockEntity): Message | null {
+    if (!block.content) {
+      return null;
     }
 
-    return messages;
+    const role = this.extractMessageRole(block.content);
+    if (!role) {
+      return null;
+    }
+
+    return this.buildMessage(block.uuid, block.content, role);
+  }
+
+  /**
+   * Extract and validate the message role property
+   */
+  private extractMessageRole(content: string): Message["role"] | null {
+    const role = this.extractProperty(content, CHATLOG_PROPERTIES.ROLE);
+    return role && MESSAGE_ROLES.includes(role) ? (role as Message["role"]) : null;
+  }
+
+  /**
+   * Assemble the message object, extracting content and parts
+   */
+  private buildMessage(uuid: string, rawContent: string, role: Message["role"]): Message {
+    const message: Message = {
+      id: uuid || Date.now().toString(),
+      role,
+      // For tool messages, content might be empty if it only has parts, but we strictly require content string in Message type
+      content: this.messageContent(rawContent, role),
+    };
+
+    // Extract parts if available
+    const partsJson = this.extractProperty(rawContent, CHATLOG_PROPERTIES.PARTS);
+    if (partsJson) {
+      message.parts = this.parseMessageParts(partsJson);
+    }
+
+    return message;
+  }
+
+  /**
+   * Extract message content, defaulting to empty string for tool messages
+   */
+  private messageContent(rawContent: string, role: Message["role"]): string {
+    const content = this.extractContent(rawContent);
+    if (!content && role === "tool") {
+      return "";
+    }
+    return content;
+  }
+
+  /**
+   * Parse the message parts JSON property; undefined on invalid JSON
+   */
+  private parseMessageParts(partsJson: string): Message["parts"] {
+    try {
+      return JSON.parse(partsJson);
+    } catch (e) {
+      console.warn("[LogseqChatlogRepository] Error parsing parts JSON:", e);
+      return undefined;
+    }
   }
 
   /**

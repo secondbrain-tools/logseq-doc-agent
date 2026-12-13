@@ -144,6 +144,53 @@ export class MergeActionService {
     return uuids;
   }
 
+  // Logseq may store the property under its original or camelCase-normalized name
+  private pickMergeProperty(properties: Record<string, unknown> | undefined): unknown {
+    if (!properties) {
+      return undefined;
+    }
+    return properties[LDA_MERGE_PROPERTY] || properties[LDA_MERGE_PROPERTY_CAMEL];
+  }
+
+  private splitMergeProperty(prop: unknown): { rawContent: string | null; mergeData: unknown } {
+    if (typeof prop === "string") {
+      return { rawContent: prop, mergeData: null };
+    }
+    return { rawContent: null, mergeData: prop };
+  }
+
+  private matchMergeContent(content: string): string | null {
+    const match = content.match(new RegExp(`${LDA_MERGE_PROPERTY}::\\s*(.+)`));
+    return match && match[1] ? match[1] : null;
+  }
+
+  private parseMergeJson(rawContent: string, uuid: string): unknown {
+    try {
+      return JSON.parse(rawContent);
+    } catch (e) {
+      console.warn(`[MergeActionService] Failed to parse merge data for ${uuid}`, e);
+      return null;
+    }
+  }
+
+  // Property object wins; otherwise fall back to the raw value (property string or content line)
+  private resolveMergeData(
+    properties: Record<string, unknown> | undefined,
+    content: string | undefined,
+    uuid: string,
+  ): unknown {
+    const { rawContent, mergeData } = this.splitMergeProperty(this.pickMergeProperty(properties));
+    if (mergeData) {
+      return mergeData;
+    }
+
+    const raw = rawContent ?? (content ? this.matchMergeContent(content) : null);
+    if (!raw) {
+      return null;
+    }
+    return this.parseMergeJson(raw, uuid);
+  }
+
   private async extractMergeData(uuid: string): Promise<any> {
     const block = await getCurrentLogseqApi().getBlock(uuid);
     if (!block) {
@@ -151,36 +198,6 @@ export class MergeActionService {
       return null;
     }
 
-    let rawContent: string | null = null;
-    let mergeData: any = null;
-
-    if (block.properties) {
-      if (block.properties[LDA_MERGE_PROPERTY]) {
-        const prop = block.properties[LDA_MERGE_PROPERTY];
-        if (typeof prop === "string") rawContent = prop;
-        else mergeData = prop;
-      } else if (block.properties[LDA_MERGE_PROPERTY_CAMEL]) {
-        const prop = block.properties[LDA_MERGE_PROPERTY_CAMEL];
-        if (typeof prop === "string") rawContent = prop;
-        else mergeData = prop;
-      }
-    }
-
-    if (!mergeData && !rawContent && block.content) {
-      const match = block.content.match(new RegExp(`${LDA_MERGE_PROPERTY}::\\s*(.+)`));
-      if (match && match[1]) {
-        rawContent = match[1];
-      }
-    }
-
-    if (!mergeData && rawContent) {
-      try {
-        mergeData = JSON.parse(rawContent);
-      } catch (e) {
-        console.warn(`[MergeActionService] Failed to parse merge data for ${uuid}`, e);
-      }
-    }
-
-    return mergeData;
+    return this.resolveMergeData(block.properties, block.content, uuid);
   }
 }

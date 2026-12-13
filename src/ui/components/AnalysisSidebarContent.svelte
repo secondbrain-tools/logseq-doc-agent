@@ -97,7 +97,64 @@ const blockPreview = $derived(() => {
   const clean = blockText.replace(/\[\[|\]\]/g, "").trim();
   return clean.length > 150 ? clean.slice(0, 150) + "…" : clean;
 });
+
+function toggleSearch() {
+  showSearch = !showSearch;
+  if (!showSearch) searchQuery = "";
+}
+
+type CategoryView = {
+  category: string;
+  criteria: BlockEvaluation["results"];
+  avgScore: number;
+  totalCount: number;
+  applicableCount: number;
+};
 </script>
+
+{#snippet criterionItems(category: CategoryView)}
+  {#each category.criteria as criterion, criterionIdx (criterion.criterion_id)}
+    <EvaluationCriterionBlock
+      {criterion}
+      {criterionIdx}
+      categoryName={category.category}
+      defaultExpanded={true}
+      {blockId}
+      {preCommitmentEnabled}
+      evaluationData={localEvaluationData}
+      onDataUpdate={handleDataUpdate}
+    />
+  {/each}
+{/snippet}
+
+{#snippet accordionItem(category: CategoryView)}
+  <div class="lda-accordion-item">
+    <button
+      type="button"
+      class="lda-accordion-header"
+      use:genericClick={() => toggleCategory(category.category)}
+    >
+      <div class="lda-accordion-title-row">
+        <span class="lda-accordion-icon">
+          {@html expandedCategories[category.category] ? ICONS.chevronDown : ICONS.chevronRight}
+        </span>
+        <span class="lda-category-name">{category.category}</span>
+        <EvaluationScore rating={category.avgScore} showValue={true} size="sm" />
+        <span class="lda-category-count">
+          ({category.applicableCount}/{category.totalCount})
+        </span>
+      </div>
+    </button>
+
+    {#if expandedCategories[category.category]}
+      <div class="lda-accordion-content-panel" transition:slide|local>
+        <div class="lda-criteria-list">
+          {@render criterionItems(category)}
+        </div>
+      </div>
+    {/if}
+  </div>
+{/snippet}
 
 <div class="lda-sidebar">
   <div class="lda-analysis-header">
@@ -145,10 +202,7 @@ const blockPreview = $derived(() => {
       <button
         class="lda-toolbar-btn {showSearch ? 'lda-toolbar-btn--active' : ''}"
         title="Toggle search"
-        use:genericClick={() => {
-          showSearch = !showSearch;
-          if (!showSearch) searchQuery = "";
-        }}
+        use:genericClick={toggleSearch}
       >
         {@html ICONS.searchIcon}
       </button>
@@ -171,64 +225,12 @@ const blockPreview = $derived(() => {
     {#if filteredCategories().length === 0}
       <div class="lda-empty-state">No matching criteria found.</div>
     {:else if filteredCategories().length === 1}
-      {@const category = filteredCategories()[0]}
       <div class="lda-flat-list-container">
-        {#each category.criteria as criterion, criterionIdx (criterion.criterion_id)}
-          <EvaluationCriterionBlock
-            {criterion}
-            {criterionIdx}
-            categoryName={category.category}
-            categoryIdx={0}
-            defaultExpanded={true}
-            {blockId}
-            {preCommitmentEnabled}
-            evaluationData={localEvaluationData}
-            onDataUpdate={handleDataUpdate}
-          />
-        {/each}
+        {@render criterionItems(filteredCategories()[0])}
       </div>
     {:else}
       {#each filteredCategories() as category, catIdx (category.category)}
-        <div class="lda-accordion-item">
-          <button
-            type="button"
-            class="lda-accordion-header"
-            use:genericClick={() => toggleCategory(category.category)}
-          >
-            <div class="lda-accordion-title-row">
-              <span class="lda-accordion-icon">
-                {@html expandedCategories[category.category]
-                  ? ICONS.chevronDown
-                  : ICONS.chevronRight}
-              </span>
-              <span class="lda-category-name">{category.category}</span>
-              <EvaluationScore rating={category.avgScore} showValue={true} size="sm" />
-              <span class="lda-category-count">
-                ({category.applicableCount}/{category.totalCount})
-              </span>
-            </div>
-          </button>
-
-          {#if expandedCategories[category.category]}
-            <div class="lda-accordion-content-panel" transition:slide|local>
-              <div class="lda-criteria-list">
-                {#each category.criteria as criterion, criterionIdx (criterion.criterion_id)}
-                  <EvaluationCriterionBlock
-                    {criterion}
-                    {criterionIdx}
-                    categoryName={category.category}
-                    categoryIdx={catIdx}
-                    defaultExpanded={true}
-                    {blockId}
-                    {preCommitmentEnabled}
-                    evaluationData={localEvaluationData}
-                    onDataUpdate={handleDataUpdate}
-                  />
-                {/each}
-              </div>
-            </div>
-          {/if}
-        </div>
+        {@render accordionItem(category)}
       {/each}
     {/if}
   </div>

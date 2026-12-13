@@ -1,5 +1,5 @@
 import type { IAgentRepository } from "../../application/ports/agent-repository";
-import type { AgentDefinition } from "../../domain/agent/types";
+import type { AgentDefinition, BuiltInAgentConfig } from "../../domain/agent/types";
 import { DEFAULT_AGENT_NAME, ASK_AGENT_NAME } from "../../domain/agent/types";
 import { builtInAgents } from "../../domain/agent/built-in-agents";
 import type { LogseqApi } from "../../application/ports/logseq-ports";
@@ -7,12 +7,22 @@ import { filterPropertyLinesFromContent } from "../../domain/logseq/properties";
 import { generateToolListString, TOOL_LIST_VERSION } from "../ai/tools/tool-list-generator";
 import { parseSubtree } from "../ai/tools/subtree-parser";
 import { insertSubtreeRecursive } from "../ai/tools/block-operations";
+import type { BlockEntity } from "@logseq/libs/dist/LSPlugin.user";
 
 /**
  * Notice block content placed at the top of the agents page.
  */
 const AGENTS_NOTICE = `⚠️ **Built-in agents** (marked with \`logseq-doc-agent.agent.version\`) are managed by the plugin and will be overwritten when a newer version is available. **Do not edit them here.**\nTo customise a built-in agent, create a block with the same \`logseq-doc-agent.agent\` value on any other page — it will take priority automatically.`;
 const NOTICE_MARKER_PROPERTY = "logseq-doc-agent.notice";
+
+/** Minimal shape of a logseq block needed for agent parsing */
+interface AgentBlockLike {
+  uuid?: string;
+  id?: string | number;
+  content?: string;
+  children?: unknown[];
+  page?: { id?: number; name?: string; "original-name"?: string };
+}
 
 /**
  * Logseq-based implementation of agent repository
@@ -155,15 +165,7 @@ export class LogseqAgentRepository implements IAgentRepository {
     let anyCreatedOrUpdated = false;
 
     // Ensure the main 'logseq-doc-agent/agents' page exists
-    let agentsPage = await this.logseqApi.getPage(agentsPageName);
-    if (!agentsPage) {
-      console.log(`[LogseqAgentRepository] Creating agents page: ${agentsPageName}`);
-      agentsPage = await this.logseqApi.createPage(
-        agentsPageName,
-        {},
-        { createFirstBlock: false, redirect: false },
-      );
-    }
+    await this.ensureAgentsPage(agentsPageName);
 
     // Get all blocks on the agents page to check for existing definitions
     const pageBlocks = await this.logseqApi.getPageBlocksTree(agentsPageName);
@@ -173,81 +175,7 @@ export class LogseqAgentRepository implements IAgentRepository {
 
     for (const agentConfig of builtInAgents) {
       try {
-        // Find block for this agent by property
-        let existingBlock: any = null;
-
-        // Helper to find block in tree
-        const findBlock = (blocks: any[]): any => {
-          for (const b of blocks) {
-            // Check if this block defines our agent
-            if (
-              b.properties &&
-              b.properties[LogseqAgentRepository.AGENT_PROPERTY] === agentConfig.name
-            ) {
-              return b;
-            }
-            if (
-              b.properties &&
-              b.properties[LogseqAgentRepository.AGENT_PROPERTY_CAMEL] === agentConfig.name
-            ) {
-              return b;
-            }
-            // Recursive
-            if (b.children && b.children.length > 0) {
-              const found = findBlock(b.children);
-              if (found) return found;
-            }
-          }
-          return null;
-        };
-
-        existingBlock = findBlock(pageBlocks);
-
-        if (existingBlock) {
-          // Check version
-          const existingAgent = await this.parseAgentFromBlock(existingBlock);
-          const existingVersion = existingAgent?.version || 0;
-
-          if (existingVersion >= agentConfig.version) {
-            continue; // Up to date
-          }
-
-          console.log(
-            `[LogseqAgentRepository] Updating agent block ${agentConfig.name} from v${existingVersion} to v${agentConfig.version}`,
-          );
-
-          const content = `## ${agentConfig.name}
-${LogseqAgentRepository.AGENT_PROPERTY}:: ${agentConfig.name}
-${LogseqAgentRepository.TOOLS_PROPERTY}:: ${agentConfig.tools}
-${LogseqAgentRepository.DESCRIPTION_PROPERTY}:: ${agentConfig.description}
-${LogseqAgentRepository.VERSION_PROPERTY}:: ${agentConfig.version}
-${agentConfig.isDefault ? `${LogseqAgentRepository.DEFAULT_PROPERTY}:: true` : ""}`;
-
-          await this.logseqApi.updateBlock(existingBlock.uuid, content);
-
-          // Update Prompt (Child Block)
-          await this.updateAgentPrompt(existingBlock.uuid, agentConfig.prompt);
-
-          anyCreatedOrUpdated = true;
-          continue;
-        }
-
-        // Create New Agent Block
-        console.log(`[LogseqAgentRepository] Creating new agent block: ${agentConfig.name}`);
-
-        // Content line + properties
-        const content = `## ${agentConfig.name}
-${LogseqAgentRepository.AGENT_PROPERTY}:: ${agentConfig.name}
-${LogseqAgentRepository.TOOLS_PROPERTY}:: ${agentConfig.tools}
-${LogseqAgentRepository.DESCRIPTION_PROPERTY}:: ${agentConfig.description}
-${LogseqAgentRepository.VERSION_PROPERTY}:: ${agentConfig.version}
-${agentConfig.isDefault ? `${LogseqAgentRepository.DEFAULT_PROPERTY}:: true` : ""}`;
-
-        const newBlock = await this.logseqApi.appendBlockInPage(agentsPageName, content);
-
-        // Add prompt as child block
-        if (newBlock) {
-          await this.updateAgentPrompt(newBlock.uuid, agentConfig.prompt);
+        if (await this.upsertBuiltInAgent(agentsPageName, pageBlocks, agentConfig)) {
           anyCreatedOrUpdated = true;
         }
       } catch (error) {
@@ -259,6 +187,128 @@ ${agentConfig.isDefault ? `${LogseqAgentRepository.DEFAULT_PROPERTY}:: true` : "
     }
 
     return anyCreatedOrUpdated;
+  }
+
+  /**
+   * Create the agents page when it does not exist yet
+   */
+  private async ensureAgentsPage(agentsPageName: string): Promise<void> {
+    const agentsPage = await this.logseqApi.getPage(agentsPageName);
+    if (!agentsPage) {
+      console.log(`[LogseqAgentRepository] Creating agents page: ${agentsPageName}`);
+      await this.logseqApi.createPage(
+        agentsPageName,
+        {},
+        { createFirstBlock: false, redirect: false },
+      );
+    }
+  }
+
+  /**
+   * Create or update one built-in agent block; true when the page content changed
+   */
+  private async upsertBuiltInAgent(
+    agentsPageName: string,
+    pageBlocks: BlockEntity[],
+    agentConfig: BuiltInAgentConfig,
+  ): Promise<boolean> {
+    // Find block for this agent by property
+    const existingBlock = this.findAgentBlock(pageBlocks, agentConfig.name);
+    if (existingBlock) {
+      return this.updateExistingAgent(existingBlock, agentConfig);
+    }
+
+    // Create New Agent Block
+    return this.createAgentBlock(agentsPageName, agentConfig);
+  }
+
+  /**
+   * Depth-first search for the block defining the given agent name
+   */
+  private findAgentBlock(blocks: BlockEntity[], name: string): BlockEntity | null {
+    for (const block of blocks) {
+      if (this.definesAgent(block, name)) {
+        return block;
+      }
+      // Recursive
+      if (block.children?.length) {
+        const found = this.findAgentBlock(block.children as BlockEntity[], name);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Whether this block defines the given agent via either agent property variant
+   */
+  private definesAgent(block: BlockEntity, name: string): boolean {
+    const properties = block.properties;
+    return (
+      properties?.[LogseqAgentRepository.AGENT_PROPERTY] === name ||
+      properties?.[LogseqAgentRepository.AGENT_PROPERTY_CAMEL] === name
+    );
+  }
+
+  /**
+   * Update an existing built-in agent block when its version is behind
+   */
+  private async updateExistingAgent(
+    existingBlock: BlockEntity,
+    agentConfig: BuiltInAgentConfig,
+  ): Promise<boolean> {
+    // Check version
+    const existingAgent = await this.parseAgentFromBlock(existingBlock);
+    const existingVersion = existingAgent?.version || 0;
+
+    if (existingVersion >= agentConfig.version) {
+      return false; // Up to date
+    }
+
+    console.log(
+      `[LogseqAgentRepository] Updating agent block ${agentConfig.name} from v${existingVersion} to v${agentConfig.version}`,
+    );
+
+    await this.logseqApi.updateBlock(existingBlock.uuid, this.buildAgentBlockContent(agentConfig));
+
+    // Update Prompt (Child Block)
+    await this.updateAgentPrompt(existingBlock.uuid, agentConfig.prompt);
+
+    return true;
+  }
+
+  /**
+   * Append a new built-in agent block with its prompt child
+   */
+  private async createAgentBlock(
+    agentsPageName: string,
+    agentConfig: BuiltInAgentConfig,
+  ): Promise<boolean> {
+    console.log(`[LogseqAgentRepository] Creating new agent block: ${agentConfig.name}`);
+
+    const newBlock = await this.logseqApi.appendBlockInPage(
+      agentsPageName,
+      this.buildAgentBlockContent(agentConfig),
+    );
+
+    // Add prompt as child block
+    if (newBlock) {
+      await this.updateAgentPrompt(newBlock.uuid, agentConfig.prompt);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Block content line + properties for a built-in agent
+   */
+  private buildAgentBlockContent(agentConfig: BuiltInAgentConfig): string {
+    return `## ${agentConfig.name}
+${LogseqAgentRepository.AGENT_PROPERTY}:: ${agentConfig.name}
+${LogseqAgentRepository.TOOLS_PROPERTY}:: ${agentConfig.tools}
+${LogseqAgentRepository.DESCRIPTION_PROPERTY}:: ${agentConfig.description}
+${LogseqAgentRepository.VERSION_PROPERTY}:: ${agentConfig.version}
+${agentConfig.isDefault ? `${LogseqAgentRepository.DEFAULT_PROPERTY}:: true` : ""}`;
   }
 
   async ensureToolListBlock(): Promise<boolean> {
@@ -396,74 +446,97 @@ ${agentConfig.isDefault ? `${LogseqAgentRepository.DEFAULT_PROPERTY}:: true` : "
     await this.logseqApi.insertBlock(blockUuid, prompt, { sibling: false });
   }
 
-  private async parseAgentFromBlock(block: any): Promise<AgentDefinition | null> {
+  private async parseAgentFromBlock(block: AgentBlockLike): Promise<AgentDefinition | null> {
     try {
-      const uuid = block.uuid || block.id;
-      if (!uuid) return null;
-
-      // Fetch the full block with children using getBlock
-      // Fallback to existing block if getBlock fails or returns null
-      const fullBlock = await this.logseqApi.getBlock(uuid, { includeChildren: true });
-      const blockToUse = fullBlock || block;
-
-      // 1. Get Agent Name
-      const rawName = this.getProperty(blockToUse, LogseqAgentRepository.AGENT_KEYS);
-
-      if (!rawName) return null;
-
-      // 2. Parse Tools
-      const toolsRaw = this.getProperty(blockToUse, LogseqAgentRepository.TOOLS_KEYS) || "*";
-
-      const tools = String(toolsRaw)
-        .split(",")
-        .map((t: string) => t.trim())
-        .filter(Boolean);
-      if (tools.length === 0) tools.push("*");
-
-      // 3. Parse Enabled (replacing Selectable)
-      const enabledRaw = this.getProperty(blockToUse, LogseqAgentRepository.ENABLED_KEYS);
-      // properties can be string "false", boolean false, or undefined
-      // If undefined -> true. If "false" -> false.
-      const enabled = String(enabledRaw) !== "false";
-
-      // 4. Parse Default
-      const defaultRaw = this.getProperty(blockToUse, LogseqAgentRepository.DEFAULT_KEYS);
-      const isDefault = String(defaultRaw) === "true";
-
-      // 5. Parse Description
-      const description = this.getProperty(blockToUse, LogseqAgentRepository.DESCRIPTION_KEYS);
-
-      // 6. Parse Version
-      const versionRaw = this.getProperty(blockToUse, LogseqAgentRepository.VERSION_KEYS);
-      // properties can be string or no.
-      const version = versionRaw ? Number(versionRaw) : 0;
-
-      // 7. Get Prompt (content excluding properties + children)
-      const prompt = await this.extractPrompt(blockToUse);
-
-      // 7. Get Page Info
-      const page = block.page || {};
-      const pageName = page.name || page["original-name"] || "";
-      const storageRoot = this.getStorageRoot();
-      const isInLogseqRoot = pageName.toLowerCase().startsWith(storageRoot.toLowerCase());
-
-      return {
-        id: uuid,
-        name: rawName,
-        rawName,
-        tools,
-        enabled, // Was enabled
-        isDefault,
-        description: typeof description === "string" ? description : undefined,
-        prompt,
-        pageName,
-        isInLogseqRoot,
-        version,
-      };
+      return await this.parseAgentData(block);
     } catch (error) {
       console.error("[LogseqAgentRepository] Error parsing agent block:", error);
       return null;
     }
+  }
+
+  /**
+   * Parse a block into an AgentDefinition; null when it has no id or agent name
+   */
+  private async parseAgentData(block: AgentBlockLike): Promise<AgentDefinition | null> {
+    const resolved = await this.resolveAgentBlock(block);
+    if (!resolved) return null;
+
+    // 1. Get Agent Name
+    const rawName = this.getProperty(resolved.fullBlock, LogseqAgentRepository.AGENT_KEYS);
+    if (!rawName) return null;
+
+    return this.buildAgentDefinition(block, resolved.fullBlock, resolved.uuid, rawName);
+  }
+
+  /**
+   * Resolve the block uuid and fetch the full block with children
+   */
+  private async resolveAgentBlock(
+    block: AgentBlockLike,
+  ): Promise<{ uuid: string; fullBlock: AgentBlockLike } | null> {
+    // block.id is the numeric fallback; AgentDefinition.id carries the string uuid contract
+    const uuid = (block.uuid || block.id) as string;
+    if (!uuid) return null;
+
+    // Fetch the full block with children using getBlock
+    // Fallback to existing block if getBlock fails or returns null
+    const fullBlock = (await this.logseqApi.getBlock(uuid, { includeChildren: true })) || block;
+    return { uuid, fullBlock };
+  }
+
+  /**
+   * Assemble the AgentDefinition from a resolved block
+   */
+  private async buildAgentDefinition(
+    queryBlock: AgentBlockLike,
+    blockToUse: AgentBlockLike,
+    uuid: string,
+    rawName: string,
+  ): Promise<AgentDefinition> {
+    const pageName = this.agentPageName(queryBlock);
+    const description = this.getProperty(blockToUse, LogseqAgentRepository.DESCRIPTION_KEYS);
+    const enabledRaw = this.getProperty(blockToUse, LogseqAgentRepository.ENABLED_KEYS);
+    const versionRaw = this.getProperty(blockToUse, LogseqAgentRepository.VERSION_KEYS);
+
+    return {
+      id: uuid,
+      name: rawName,
+      rawName,
+      tools: this.parseAgentTools(
+        this.getProperty(blockToUse, LogseqAgentRepository.TOOLS_KEYS) || "*",
+      ),
+      // properties can be string "false", boolean false, or undefined
+      // If undefined -> true. If "false" -> false.
+      enabled: String(enabledRaw) !== "false",
+      isDefault: String(this.getProperty(blockToUse, LogseqAgentRepository.DEFAULT_KEYS)) === "true",
+      description: typeof description === "string" ? description : undefined,
+      prompt: await this.extractPrompt(blockToUse),
+      pageName,
+      isInLogseqRoot: pageName.toLowerCase().startsWith(this.getStorageRoot().toLowerCase()),
+      // properties can be string or number
+      version: versionRaw ? Number(versionRaw) : 0,
+    };
+  }
+
+  /**
+   * Resolve the page name of the queried agent block
+   */
+  private agentPageName(block: AgentBlockLike): string {
+    const page = block.page || {};
+    return page.name || page["original-name"] || "";
+  }
+
+  /**
+   * Parse the tools property into a tool list, defaulting to ["*"]
+   */
+  private parseAgentTools(toolsRaw: unknown): string[] {
+    const tools = String(toolsRaw)
+      .split(",")
+      .map((t: string) => t.trim())
+      .filter(Boolean);
+    if (tools.length === 0) tools.push("*");
+    return tools;
   }
 
   /**

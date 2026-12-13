@@ -29,3 +29,39 @@ jobs:
 
       - name: Build project
         run: npm run build
+
+  fallow:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Changed-code gate on PRs: fails only on findings the PR introduces;
+      # posts a sticky PR comment and a "Fallow" check run.
+      - name: Fallow audit (pull request)
+        if: github.event_name == 'pull_request'
+        uses: fallow-rs/fallow@v3
+        with:
+          command: audit
+          comment: true
+
+      # Full analysis (dead code, cycles, deps, duplication, health) on pushes
+      # to the default branch, where audit has nothing to diff against.
+      - name: Fallow full scan (push)
+        if: github.event_name != 'pull_request'
+        uses: fallow-rs/fallow@v3

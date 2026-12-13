@@ -38,66 +38,88 @@ export class MergeTreeService {
     return items;
   }
 
-  private async traverse(block: BlockEntity, level: number, result: MergeTreeItem[]) {
-    // Parse merge data if present
-    let mergeData: MergeEntity | undefined;
+  // Logseq normalizes properties to camelCase (e.g. logseq-doc-agent.merge -> logseqDocAgent.merge)
+  // We access it directly, but check both to be safe in Sim environment.
+  private extractMergeProp(properties: Record<string, unknown> | undefined): unknown {
+    if (!properties) {
+      return undefined;
+    }
+    return properties[LDA_MERGE_PROPERTY_CAMEL] || properties[LDA_MERGE_PROPERTY];
+  }
 
-    if (block.properties) {
-      // Logseq normalizes properties to camelCase (e.g. logseq-doc-agent.merge -> logseqDocAgent.merge)
-      // We access it directly, but check both to be safe in Sim environment.
-      let mergeProp = block.properties[LDA_MERGE_PROPERTY_CAMEL];
-      if (!mergeProp) {
-        mergeProp = block.properties[LDA_MERGE_PROPERTY];
-      }
-
-      if (mergeProp) {
-        if (typeof mergeProp === "string") {
-          try {
-            mergeData = JSON.parse(mergeProp);
-          } catch (e) {
-            /* ignore */
-          }
-        } else if (typeof mergeProp === "object") {
-          mergeData = mergeProp as MergeEntity;
-        }
+  // Parse merge data if present; JSON strings are parsed, plain objects pass through
+  private parseMergeEntity(raw: unknown): MergeEntity | undefined {
+    if (typeof raw === "string") {
+      try {
+        return JSON.parse(raw);
+      } catch (e) {
+        /* ignore */
+        return undefined;
       }
     }
+    if (typeof raw === "object") {
+      return raw as MergeEntity;
+    }
+    return undefined;
+  }
+
+  private resolveMergeData(
+    properties: Record<string, unknown> | undefined,
+  ): MergeEntity | undefined {
+    const raw = this.extractMergeProp(properties);
+    return raw ? this.parseMergeEntity(raw) : undefined;
+  }
+
+  // Naively strip the merge property line for display
+  private stripMergePropertyLine(content: string): string {
+    const lines = content.split("\n");
+    return lines
+      .filter((l) => !l.includes(`${LDA_MERGE_PROPERTY}::`))
+      .join("\n")
+      .trim();
+  }
+
+  private cleanContent(content: string): string {
+    return content ? this.stripMergePropertyLine(content) : content;
+  }
+
+  private async traverse(block: BlockEntity, level: number, result: MergeTreeItem[]) {
+    const mergeData = this.resolveMergeData(block.properties);
 
     // Also fetch live content (excluding properties if possible)
     // For the "Current Content" in the merge tool.
     // We want the text WITHOUT the merge property.
-    let cleanContent = block.content;
-
-    // Naively strip the merge property line for display
-    if (cleanContent) {
-      const lines = cleanContent.split("\n");
-      cleanContent = lines
-        .filter((l) => !l.includes(`${LDA_MERGE_PROPERTY}::`))
-        .join("\n")
-        .trim();
-    }
+    const content = this.cleanContent(block.content);
 
     if (mergeData) {
       // Ensure currentContent is set
-      mergeData.currentContent = cleanContent;
+      mergeData.currentContent = content;
     }
 
     result.push({
       uuid: block.uuid,
-      content: cleanContent,
+      content: content,
       level: level,
       mergeData: mergeData,
     });
 
-    // Traverse children
-    if (block.children && Array.isArray(block.children)) {
-      for (const child of block.children) {
-        // Children in `includeChildren` are BlockEntity[] or [uuid, string][]?
-        // Usually BlockEntity[] if fully loaded.
-        // Safety check
-        if ((child as any).uuid) {
-          await this.traverse(child as BlockEntity, level + 1, result);
-        }
+    await this.traverseChildren(block, level, result);
+  }
+
+  // Traverse children
+  private async traverseChildren(block: BlockEntity, level: number, result: MergeTreeItem[]) {
+    if (!block.children || !Array.isArray(block.children)) {
+      return;
+    }
+    for (const child of block.children) {
+      // Children in `includeChildren` are BlockEntity[] or [uuid, string][]?
+      // Usually BlockEntity[] if fully loaded.
+      // Safety check
+      if (typeof child === "string" || Array.isArray(child)) {
+        continue;
+      }
+      if (child.uuid) {
+        await this.traverse(child, level + 1, result);
       }
     }
   }

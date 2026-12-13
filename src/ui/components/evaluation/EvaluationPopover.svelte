@@ -16,13 +16,11 @@ let {
   evaluationData,
   blockId,
   blockText,
-  showPopover = false,
   onDataUpdate,
 }: {
   evaluationData: BlockEvaluation;
   blockId?: string;
   blockText?: string;
-  showPopover?: boolean;
   onDataUpdate?: (updated: BlockEvaluation) => void;
 } = $props();
 
@@ -156,24 +154,79 @@ function openInSidebar(e?: MouseEvent) {
     dispatch("close");
   }
 }
+
+type PopoverCategory = {
+  category: string;
+  overallRating: number;
+  criteriaRatings: CriterionResult[];
+};
 </script>
+
+{#snippet focusedHeader(criterion: CriterionResult)}
+  <!-- Focused issue header: back button + criterion name -->
+  <button
+    type="button"
+    class="lda-back-btn"
+    use:genericClick={closeFocusedIssue}
+    title="Back to list"
+  >
+    {@html ICONS.chevronRight}
+  </button>
+  <h4 class="lda-popover-title" style="flex: 1;">
+    <span class="lda-focus-breadcrumb">{criterion.criterion_id}</span>
+  </h4>
+{/snippet}
+
+{#snippet criterionItems(category: PopoverCategory)}
+  {#each category.criteriaRatings as criterion, criterionIdx}
+    <EvaluationCriterionBlock
+      {criterion}
+      {criterionIdx}
+      categoryName={category.category}
+      accordionMode={true}
+      isExpandedInAccordion={expandedCriterionId === criterion.criterion_id}
+      onExpandToggle={handleCriterionExpand}
+      compactIssueList={true}
+      onIssueSelect={handleIssueSelect}
+      {blockId}
+      {preCommitmentEnabled}
+      evaluationData={localEvaluationData}
+      onDataUpdate={handleDataUpdate}
+    />
+  {/each}
+{/snippet}
+
+{#snippet accordionItem(category: PopoverCategory)}
+  <div class="lda-accordion-item">
+    <button
+      type="button"
+      class="lda-accordion-header"
+      use:genericClick={() => toggleCategory(category.category)}
+    >
+      <div class="lda-accordion-title-row">
+        <span class="lda-accordion-icon">
+          {@html expandedCategories[category.category] ? ICONS.chevronDown : ICONS.chevronRight}
+        </span>
+        <span class="lda-category-name">{category.category}</span>
+        <EvaluationScore rating={category.overallRating} showValue={true} size="sm" />
+      </div>
+    </button>
+
+    {#if expandedCategories[category.category]}
+      <div class="lda-accordion-content-panel" transition:slide|local>
+        <div class="lda-criteria-list">
+          {@render criterionItems(category)}
+        </div>
+      </div>
+    {/if}
+  </div>
+{/snippet}
 
 <div class="lda-rating-popover">
   <div class="lda-popover-header">
     <div class="lda-popover-header-row">
       {#if focusedIssue}
-        <!-- Focused issue header: back button + criterion name -->
-        <button
-          type="button"
-          class="lda-back-btn"
-          use:genericClick={closeFocusedIssue}
-          title="Back to list"
-        >
-          {@html ICONS.chevronRight}
-        </button>
-        <h4 class="lda-popover-title" style="flex: 1;">
-          <span class="lda-focus-breadcrumb">{focusedIssue.criterion.criterion_id}</span>
-        </h4>
+        {@render focusedHeader(focusedIssue.criterion)}
       {:else}
         <h4 id="lda-popover-title" class="lda-popover-title">
           Detailed Evaluation
@@ -212,8 +265,6 @@ function openInSidebar(e?: MouseEvent) {
           issue={focusedIssue.issue}
           issueIdx={focusedIssue.issueIdx}
           criterionId={focusedIssue.criterion.criterion_id}
-          criterionIdx={focusedIssue.criterionIdx}
-          categoryIdx={0}
           uniqueId="{focusedIssue.criterion.criterion_id}-focus"
           {blockId}
           {preCommitmentEnabled}
@@ -227,67 +278,11 @@ function openInSidebar(e?: MouseEvent) {
     <div style={focusedIssue ? "display: none;" : ""}>
       {#if categories().length === 1}
         <div style="padding-top: 4px;" class="lda-flat-list-container">
-          {#each categories()[0].criteriaRatings as criterion, criterionIdx}
-            <EvaluationCriterionBlock
-              {criterion}
-              {criterionIdx}
-              categoryName={categories()[0].category}
-              categoryIdx={0}
-              accordionMode={true}
-              isExpandedInAccordion={expandedCriterionId === criterion.criterion_id}
-              onExpandToggle={handleCriterionExpand}
-              compactIssueList={true}
-              onIssueSelect={handleIssueSelect}
-              {blockId}
-              {preCommitmentEnabled}
-              evaluationData={localEvaluationData}
-              onDataUpdate={handleDataUpdate}
-            />
-          {/each}
+          {@render criterionItems(categories()[0])}
         </div>
       {:else}
         {#each categories() as category, catIdx}
-          <div class="lda-accordion-item">
-            <button
-              type="button"
-              class="lda-accordion-header"
-              use:genericClick={() => toggleCategory(category.category)}
-            >
-              <div class="lda-accordion-title-row">
-                <span class="lda-accordion-icon">
-                  {@html expandedCategories[category.category]
-                    ? ICONS.chevronDown
-                    : ICONS.chevronRight}
-                </span>
-                <span class="lda-category-name">{category.category}</span>
-                <EvaluationScore rating={category.overallRating} showValue={true} size="sm" />
-              </div>
-            </button>
-
-            {#if expandedCategories[category.category]}
-              <div class="lda-accordion-content-panel" transition:slide|local>
-                <div class="lda-criteria-list">
-                  {#each category.criteriaRatings as criterion, criterionIdx}
-                    <EvaluationCriterionBlock
-                      {criterion}
-                      {criterionIdx}
-                      categoryName={category.category}
-                      categoryIdx={catIdx}
-                      accordionMode={true}
-                      isExpandedInAccordion={expandedCriterionId === criterion.criterion_id}
-                      onExpandToggle={handleCriterionExpand}
-                      compactIssueList={true}
-                      onIssueSelect={handleIssueSelect}
-                      {blockId}
-                      {preCommitmentEnabled}
-                      evaluationData={localEvaluationData}
-                      onDataUpdate={handleDataUpdate}
-                    />
-                  {/each}
-                </div>
-              </div>
-            {/if}
-          </div>
+          {@render accordionItem(category)}
         {/each}
       {/if}
     </div>

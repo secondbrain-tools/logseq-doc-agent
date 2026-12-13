@@ -3,7 +3,7 @@ import { tool } from "ai";
 import type { MergeEntity } from "../../../domain/merge/entity";
 
 import { sanitizeBlockId, sanitizeContent } from "./tool-utils";
-import { parseSubtree } from "./subtree-parser";
+import { parseSubtree, type ParsedBlock } from "./subtree-parser";
 import { insertSubtreeRecursive } from "./block-operations";
 import { applyMergeLogicToTree, formatBlockTree } from "./get_logseq_document_tool";
 import type { LogseqBlock } from "./types";
@@ -11,9 +11,9 @@ import {
   extractExistingMergeData,
   splitContentAttributes,
   LDA_MERGE_PROPERTY,
-  LOGSEQ_PROPERTY_START_REGEX,
 } from "../../../domain/logseq/properties";
 import { getCurrentLogseqApi } from "../../logseq";
+import type { LogseqApi } from "../../../application/ports/logseq-ports";
 
 export const createUpdateBlockTool = (context: { merge: boolean }) =>
   tool({
@@ -71,72 +71,21 @@ Returns the updated block and its full subtree in markdown tree format.`,
         }
         const uuid = block.uuid;
 
-        let parentContent = content;
-        let childrenNodes: any[] = [];
-
-        if (parse_subtrees) {
-          const parsed = parseSubtree(content);
-          parentContent = parsed.content;
-          childrenNodes = parsed.children;
-        } else {
-          parentContent = sanitizeContent(content);
-        }
+        const { parentContent, children } = splitParentContent(content, parse_subtrees);
 
         if (context.merge) {
-          const currentContent = block.content || "";
-          const { body: currentBody, properties: existingPropsStr } =
-            splitContentAttributes(currentContent);
-
-          const existingMergeData = extractExistingMergeData(currentContent);
-          const base = existingMergeData?.base || currentBody;
-
-          const mergeData: MergeEntity = {
-            type: "update",
-            base,
-          };
-
-          let newBlockContent = "";
-          if (existingPropsStr) {
-            newBlockContent = existingPropsStr + "\n" + parentContent;
-          } else {
-            newBlockContent = parentContent;
-          }
-
-          await logseq.updateBlock(uuid, newBlockContent);
-          await logseq.upsertBlockProperty(uuid, LDA_MERGE_PROPERTY, JSON.stringify(mergeData));
+          await applyMergeUpdate(logseq, uuid, block.content || "", parentContent);
         } else {
           await logseq.updateBlock(uuid, parentContent);
         }
 
-        if (ordered === true) {
-          await logseq.upsertBlockProperty(uuid, "logseq.order-list-type", "number");
-        } else if (ordered === false) {
-          await logseq.removeBlockProperty(uuid, "logseq.order-list-type");
+        await applyOrderedFlag(logseq, uuid, ordered);
+
+        if (parse_subtrees && children.length > 0) {
+          await insertChildNodes(logseq, uuid, children, context.merge);
         }
 
-        if (parse_subtrees && childrenNodes.length > 0) {
-          for (const childNode of childrenNodes) {
-            await insertSubtreeRecursive(uuid, childNode, {}, context.merge);
-          }
-        }
-
-        const rawBlock = await logseq.getBlock(uuid, { includeChildren: true });
-        if (!rawBlock) {
-          return `Successfully updated block ${id}, but failed to retrieve it for display.`;
-        }
-
-        const updatedBlock = JSON.parse(JSON.stringify(rawBlock));
-        let blocks: LogseqBlock[] = [updatedBlock];
-
-        if (context.merge) {
-          blocks = applyMergeLogicToTree(blocks, {
-            ...context,
-            mergeDefault: context.merge,
-            mergeBoth: false,
-          });
-        }
-
-        return formatBlockTree(blocks);
+        return await fetchUpdatedTree(logseq, uuid, id, context);
       } catch (e) {
         console.error("[UpdateBlockTool] Error:", e);
         return `Error updating block: ${e}`;
@@ -144,15 +93,95 @@ Returns the updated block and its full subtree in markdown tree format.`,
     },
   } as any);
 
-function extractProperties(content: string): string[] {
-  const lines = content.split("\n");
-  const props = [];
-  for (const line of lines) {
-    if (LOGSEQ_PROPERTY_START_REGEX.test(line) && !line.startsWith(`${LDA_MERGE_PROPERTY}::`)) {
-      props.push(line);
-    } else {
-      break;
-    }
+/** Splits new content into the parent's own content and parsed child nodes. */
+function splitParentContent(
+  content: string,
+  parseSubtrees: boolean,
+): { parentContent: string; children: ParsedBlock[] } {
+  if (parseSubtrees) {
+    const parsed = parseSubtree(content);
+    return { parentContent: parsed.content, children: parsed.children };
   }
-  return props;
+  return { parentContent: sanitizeContent(content), children: [] };
 }
+
+/** Updates block content while preserving properties, then records merge metadata. */
+async function applyMergeUpdate(
+  logseq: LogseqApi,
+  uuid: string,
+  currentContent: string,
+  parentContent: string,
+): Promise<void> {
+  const { body: currentBody, properties: existingPropsStr } =
+    splitContentAttributes(currentContent);
+
+  const existingMergeData = extractExistingMergeData(currentContent);
+  const base = existingMergeData?.base || currentBody;
+
+  const mergeData: MergeEntity = {
+    type: "update",
+    base,
+  };
+
+  let newBlockContent = "";
+  if (existingPropsStr) {
+    newBlockContent = existingPropsStr + "\n" + parentContent;
+  } else {
+    newBlockContent = parentContent;
+  }
+
+  await logseq.updateBlock(uuid, newBlockContent);
+  await logseq.upsertBlockProperty(uuid, LDA_MERGE_PROPERTY, JSON.stringify(mergeData));
+}
+
+/** Sets, removes, or leaves untouched the ordered-list property. */
+async function applyOrderedFlag(
+  logseq: LogseqApi,
+  uuid: string,
+  ordered?: boolean,
+): Promise<void> {
+  if (ordered === true) {
+    await logseq.upsertBlockProperty(uuid, "logseq.order-list-type", "number");
+  } else if (ordered === false) {
+    await logseq.removeBlockProperty(uuid, "logseq.order-list-type");
+  }
+}
+
+/** Appends parsed child nodes under the updated block. */
+async function insertChildNodes(
+  logseq: LogseqApi,
+  uuid: string,
+  children: ParsedBlock[],
+  merge: boolean,
+): Promise<void> {
+  for (const childNode of children) {
+    await insertSubtreeRecursive(uuid, childNode, {}, merge);
+  }
+}
+
+/** Fetches the updated block with children and renders it as a markdown tree. */
+async function fetchUpdatedTree(
+  logseq: LogseqApi,
+  uuid: string,
+  rawId: number | string,
+  context: { merge: boolean },
+): Promise<string> {
+  const rawBlock = await logseq.getBlock(uuid, { includeChildren: true });
+  if (!rawBlock) {
+    return `Successfully updated block ${rawId}, but failed to retrieve it for display.`;
+  }
+
+  const updatedBlock = JSON.parse(JSON.stringify(rawBlock));
+  let blocks: LogseqBlock[] = [updatedBlock];
+
+  if (context.merge) {
+    blocks = applyMergeLogicToTree(blocks, {
+      ...context,
+      mergeDefault: context.merge,
+      mergeBoth: false,
+    });
+  }
+
+  return formatBlockTree(blocks);
+}
+

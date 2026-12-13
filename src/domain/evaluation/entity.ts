@@ -9,7 +9,7 @@ export const TextQuoteSelectorSchema = z.object({
 
 export type TextQuoteSelector = z.infer<typeof TextQuoteSelectorSchema>;
 
-export const SuggestionSchema = z
+const SuggestionSchema = z
   .object({
     op: z.enum([
       "replace",
@@ -30,7 +30,7 @@ export const SuggestionSchema = z
 
 export type Suggestion = z.infer<typeof SuggestionSchema>;
 
-export const EvidenceSchema = z
+const EvidenceSchema = z
   .object({
     source_id: z.string().nullable(),
     text_sha256: z.string().nullable(),
@@ -38,9 +38,7 @@ export const EvidenceSchema = z
   })
   .describe("May be empty if no evidence is provided.");
 
-export type Evidence = z.infer<typeof EvidenceSchema>;
-
-export const IssueSchema = z.object({
+const IssueSchema = z.object({
   description: z.string(),
   impact: z
     .enum(["low", "medium", "high"])
@@ -63,7 +61,7 @@ export const IssueSchema = z.object({
 
 export type Issue = z.infer<typeof IssueSchema>;
 
-export const UserFeedbackSchema = z.object({
+const UserFeedbackSchema = z.object({
   type: z.enum([
     "reply",
     "change_proposal",
@@ -79,7 +77,7 @@ export const UserFeedbackSchema = z.object({
 
 export type UserFeedback = z.infer<typeof UserFeedbackSchema>;
 
-export const CriterionResultSchema = z.object({
+const CriterionResultSchema = z.object({
   criterion_id: z
     .string()
     .describe("Stable criterion ID from the rubric (e.g., 'clarity', 'factuality')."),
@@ -104,21 +102,17 @@ export const CriterionResultSchema = z.object({
 
 export type CriterionResult = z.infer<typeof CriterionResultSchema>;
 
-export const CategoryAggregateSchema = z.object({
+const CategoryAggregateSchema = z.object({
   category: z.string(),
   average_score: z.number().min(0),
   criteria_count: z.number().int().min(0),
 });
 
-export type CategoryAggregate = z.infer<typeof CategoryAggregateSchema>;
-
-export const EvaluationSummarySchema = z.object({
+const EvaluationSummarySchema = z.object({
   overall_score: z.number().min(0).nullable(),
   overall_reason: z.string().nullable(),
   category_aggregates: z.array(CategoryAggregateSchema),
 });
-
-export type EvaluationSummary = z.infer<typeof EvaluationSummarySchema>;
 
 export const BlockEvaluationSchema = z.object({
   results: z.array(CriterionResultSchema).min(1),
@@ -137,31 +131,37 @@ export function parseEvaluation(jsonString: string): BlockEvaluation | null {
   }
 }
 
+// "medium"/"high" impact issues must offer alternatives under cognitive forcing
+function isMediumOrHighImpact(issue: Issue): boolean {
+  return issue.impact === "medium" || issue.impact === "high";
+}
+
+function resultMeetsStrictRules(result: CriterionResult, minSuggestions: number): boolean {
+  // Enforce confidence on all results
+  if (result.confidence === undefined || result.confidence === null) {
+    return false;
+  }
+  if (!result.issues) {
+    return true;
+  }
+  return result.issues.every((issue) => {
+    if (!isMediumOrHighImpact(issue)) {
+      return true;
+    }
+    if (!issue.suggestions || issue.suggestions.length < minSuggestions) {
+      return false;
+    }
+    return true;
+  });
+}
+
 /**
  * Creates a stricter evaluation schema for cognitive forcing.
  * Enforces that issues with medium/high impact have at least minSuggestions alternatives.
  */
 export function createStrictEvaluationSchema(minSuggestions: number = 2) {
   return BlockEvaluationSchema.refine(
-    (data) => {
-      // Enforce confidence on all results
-      for (const result of data.results) {
-        if (result.confidence === undefined || result.confidence === null) {
-          return false;
-        }
-        // Enforce multiple suggestions for medium/high impact issues
-        if (result.issues) {
-          for (const issue of result.issues) {
-            if (issue.impact === "medium" || issue.impact === "high") {
-              if (!issue.suggestions || issue.suggestions.length < minSuggestions) {
-                return false;
-              }
-            }
-          }
-        }
-      }
-      return true;
-    },
+    (data) => data.results.every((result) => resultMeetsStrictRules(result, minSuggestions)),
     {
       message: `Cognitive Forcing active: You MUST provide at least ${minSuggestions} distinct suggestions for any issue of medium or high impact. You MUST provide a confidence score for EVERY criterion.`,
     },

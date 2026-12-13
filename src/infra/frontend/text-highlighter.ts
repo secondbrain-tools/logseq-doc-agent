@@ -8,6 +8,7 @@ const LOG_PREFIX = "[TextHighlighter]";
 type TextNodeMapping = { node: Text; startInPlain: number; endInPlain: number };
 type HighlightRange = { node: Text; startOffset: number; endOffset: number };
 type MatchInTextNodes = { textNodes: TextNodeMapping[]; startOffset: number; endOffset: number };
+type BlockSelector = { selector: TextQuoteSelector; source_id?: string | null };
 
 export class TextHighlighter implements HighlightPort {
   private activeHighlights: HTMLElement[] = [];
@@ -149,10 +150,7 @@ export class TextHighlighter implements HighlightPort {
    * Highlights text ranges in the specified block based on the selectors.
    * Handles multiple selectors, and child block references.
    */
-  public highlight(
-    parentBlockId: string,
-    selectors: Array<{ selector: TextQuoteSelector; source_id?: string | null }>,
-  ): void {
+  public highlight(parentBlockId: string, selectors: BlockSelector[]): void {
     console.log(
       `${LOG_PREFIX} highlight() called with parentBlockId="${parentBlockId}", ${selectors.length} selector(s)`,
     );
@@ -166,81 +164,110 @@ export class TextHighlighter implements HighlightPort {
         `${LOG_PREFIX} Processing selector: exact="${selector.exact}", prefix="${selector.prefix}", suffix="${selector.suffix}", source_id=${source_id}`,
       );
 
-      const targetBlockId = this.resolveTargetBlockId(parentBlockId, source_id);
-      const blockEl = this.getBlockElement(targetBlockId);
-
-      // If the block element doesn't exist (e.g. collapsed or virtualized out of view), we skip gracefully
-      if (!blockEl) {
-        console.warn(`${LOG_PREFIX} Block element not found for id="${targetBlockId}", skipping.`);
-        continue;
-      }
-
-      const containers = this.getTextContainers(blockEl);
-      if (containers.length === 0) {
-        console.warn(
-          `${LOG_PREFIX} No text containers found in block "${targetBlockId}", skipping.`,
-        );
-        continue;
-      }
-
-      // Try each container until we find a match
-      let matched = false;
-      for (const container of containers) {
-        const newHighlights = this.highlightSelectorInContainer(doc, container, selector);
-        if (newHighlights.length > 0) {
-          this.activeHighlights.push(...newHighlights);
-          if (!scrollTarget) {
-            scrollTarget = newHighlights[0];
-          }
-          matched = true;
-          break; // Found in this container, no need to check others for this selector
-        }
-      }
-
-      if (!matched) {
-        // If no match in individual containers, try combining all containers' text
-        console.log(
-          `${LOG_PREFIX} No match in individual containers, trying combined text search...`,
-        );
-        const combinedHighlights = this.highlightSelectorAcrossContainers(
-          doc,
-          containers,
-          selector,
-        );
-        if (combinedHighlights.length > 0) {
-          this.activeHighlights.push(...combinedHighlights);
-          if (!scrollTarget) {
-            scrollTarget = combinedHighlights[0];
-          }
-          matched = true;
-        }
-      }
-
-      if (!matched) {
-        // Last resort: the LLM's source_id may point to a parent block while the
-        // text lives in one of its children. Walk all descendant div[blockid] elements.
-        console.log(`${LOG_PREFIX} No match in block containers, searching descendant blocks...`);
-        const descendantHighlights = this.highlightSelectorInDescendants(doc, blockEl, selector);
-        if (descendantHighlights.length > 0) {
-          this.activeHighlights.push(...descendantHighlights);
-          if (!scrollTarget) {
-            scrollTarget = descendantHighlights[0];
-          }
-        } else {
-          console.warn(
-            `${LOG_PREFIX} No match found for selector exact="${selector.exact}" in block "${targetBlockId}" or any of its descendants`,
-          );
-        }
+      const highlights = this.highlightSelector(doc, parentBlockId, selector, source_id);
+      this.activeHighlights.push(...highlights);
+      if (highlights.length > 0 && !scrollTarget) {
+        scrollTarget = highlights[0];
       }
     }
 
-    if (scrollTarget && scrollTarget.scrollIntoView) {
-      scrollTarget.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
+    this.scrollToElement(scrollTarget);
 
     console.log(
       `${LOG_PREFIX} highlight() complete. ${this.activeHighlights.length} highlight(s) applied.`,
     );
+  }
+
+  /**
+   * Smoothly scrolls the given element to the center of the viewport, if any.
+   */
+  private scrollToElement(el: HTMLElement | null): void {
+    if (el && el.scrollIntoView) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  /**
+   * Highlights one selector within its resolved target block.
+   * Returns the created highlights (empty when nothing matched).
+   */
+  private highlightSelector(
+    doc: Document,
+    parentBlockId: string,
+    selector: TextQuoteSelector,
+    source_id?: string | null,
+  ): HTMLElement[] {
+    const targetBlockId = this.resolveTargetBlockId(parentBlockId, source_id);
+    const blockEl = this.getBlockElement(targetBlockId);
+
+    // If the block element doesn't exist (e.g. collapsed or virtualized out of view), we skip gracefully
+    if (!blockEl) {
+      console.warn(`${LOG_PREFIX} Block element not found for id="${targetBlockId}", skipping.`);
+      return [];
+    }
+
+    return this.highlightInBlock(doc, targetBlockId, blockEl, selector);
+  }
+
+  /**
+   * Highlights a selector inside one block: per-container first, then the
+   * combined text of all containers, then descendant blocks as a last resort.
+   */
+  private highlightInBlock(
+    doc: Document,
+    targetBlockId: string,
+    blockEl: HTMLElement,
+    selector: TextQuoteSelector,
+  ): HTMLElement[] {
+    const containers = this.getTextContainers(blockEl);
+    if (containers.length === 0) {
+      console.warn(`${LOG_PREFIX} No text containers found in block "${targetBlockId}", skipping.`);
+      return [];
+    }
+
+    const highlights = this.highlightInContainers(doc, containers, selector);
+    if (highlights.length > 0) return highlights;
+
+    return this.highlightInDescendants(doc, targetBlockId, blockEl, selector);
+  }
+
+  /**
+   * Tries each container individually, then falls back to the combined text
+   * of all containers (for matches that span container boundaries).
+   */
+  private highlightInContainers(
+    doc: Document,
+    containers: HTMLElement[],
+    selector: TextQuoteSelector,
+  ): HTMLElement[] {
+    for (const container of containers) {
+      const highlights = this.highlightSelectorInContainer(doc, container, selector);
+      if (highlights.length > 0) return highlights;
+    }
+
+    console.log(`${LOG_PREFIX} No match in individual containers, trying combined text search...`);
+    return this.highlightSelectorAcrossContainers(doc, containers, selector);
+  }
+
+  /**
+   * Last resort: the LLM's source_id may point to a parent block while the
+   * text lives in one of its children. Walk all descendant div[blockid] elements.
+   */
+  private highlightInDescendants(
+    doc: Document,
+    targetBlockId: string,
+    blockEl: HTMLElement,
+    selector: TextQuoteSelector,
+  ): HTMLElement[] {
+    console.log(`${LOG_PREFIX} No match in block containers, searching descendant blocks...`);
+    const highlights = this.highlightSelectorInDescendants(doc, blockEl, selector);
+
+    if (highlights.length === 0) {
+      console.warn(
+        `${LOG_PREFIX} No match found for selector exact="${selector.exact}" in block "${targetBlockId}" or any of its descendants`,
+      );
+    }
+    return highlights;
   }
 
   /**
@@ -481,35 +508,53 @@ export class TextHighlighter implements HighlightPort {
 
     for (const part of unifiedParts) {
       if (part.type === "replacement") {
-        const container = doc.createElement("span");
-        container.className = "unified-replacement lda-highlight-preview";
-
-        const addedSpan = doc.createElement("span");
-        addedSpan.className = "unified-added";
-        addedSpan.textContent = part.addedText || "";
-
-        const removedSpan = doc.createElement("span");
-        removedSpan.className = "unified-removed";
-        removedSpan.textContent = part.removedText || "";
-
-        container.appendChild(addedSpan);
-        container.appendChild(removedSpan);
-        wrapper.appendChild(container);
+        wrapper.appendChild(this.buildReplacementPart(doc, part.addedText, part.removedText));
       } else {
-        const span = doc.createElement("span");
-        span.textContent = part.text || "";
-
-        if (part.type === "added") {
-          span.className = "unified-added lda-highlight-preview";
-        } else if (part.type === "removed") {
-          span.className = "unified-removed lda-highlight-preview";
-        }
-
-        wrapper.appendChild(span);
+        wrapper.appendChild(this.buildPlainPart(doc, part));
       }
     }
 
     return wrapper;
+  }
+
+  /**
+   * Builds a unified-replacement container holding the added and removed words.
+   */
+  private buildReplacementPart(
+    doc: Document,
+    addedText: string | undefined,
+    removedText: string | undefined,
+  ): HTMLElement {
+    const container = doc.createElement("span");
+    container.className = "unified-replacement lda-highlight-preview";
+
+    const addedSpan = doc.createElement("span");
+    addedSpan.className = "unified-added";
+    addedSpan.textContent = addedText || "";
+
+    const removedSpan = doc.createElement("span");
+    removedSpan.className = "unified-removed";
+    removedSpan.textContent = removedText || "";
+
+    container.appendChild(addedSpan);
+    container.appendChild(removedSpan);
+    return container;
+  }
+
+  /**
+   * Builds a plain span for a common, added, or removed diff part.
+   */
+  private buildPlainPart(doc: Document, part: { type: string; text?: string }): HTMLElement {
+    const span = doc.createElement("span");
+    span.textContent = part.text || "";
+
+    if (part.type === "added") {
+      span.className = "unified-added lda-highlight-preview";
+    } else if (part.type === "removed") {
+      span.className = "unified-removed lda-highlight-preview";
+    }
+
+    return span;
   }
 
   private applyReplacementPreview(
@@ -548,49 +593,110 @@ export class TextHighlighter implements HighlightPort {
   ): HTMLElement | null {
     let nodeToScrollTo: HTMLElement | null = null;
 
+    // Apply backwards so we don't invalidate earlier node references
     for (let i = rangesToHighlight.length - 1; i >= 0; i--) {
-      const r = rangesToHighlight[i];
-
-      try {
-        const range = doc.createRange();
-        range.setStart(r.node, r.startOffset);
-        range.setEnd(r.node, r.endOffset);
-
-        if (op === "delete") {
-          const deleteMark = doc.createElement("mark");
-          deleteMark.className = "lda-highlight lda-highlight-preview lda-preview-delete";
-          range.surroundContents(deleteMark);
-          this.activePreviewElements.push(deleteMark);
-          if (!nodeToScrollTo) nodeToScrollTo = deleteMark;
-        } else if (op === "insert_before") {
-          if (i === 0 && proposedText) {
-            const insertMark = doc.createElement("mark");
-            insertMark.className = "lda-highlight lda-highlight-preview lda-preview-insert";
-            insertMark.textContent = proposedText;
-            range.insertNode(insertMark);
-            this.activePreviewElements.push(insertMark);
-            if (!nodeToScrollTo) nodeToScrollTo = insertMark;
-          }
-        } else if (op === "insert_after") {
-          if (i === rangesToHighlight.length - 1 && proposedText) {
-            const endRange = doc.createRange();
-            endRange.setStart(r.node, r.endOffset);
-            endRange.setEnd(r.node, r.endOffset);
-
-            const insertMark = doc.createElement("mark");
-            insertMark.className = "lda-highlight lda-highlight-preview lda-preview-insert";
-            insertMark.textContent = proposedText;
-            endRange.insertNode(insertMark);
-            this.activePreviewElements.push(insertMark);
-            if (!nodeToScrollTo) nodeToScrollTo = insertMark;
-          }
-        }
-      } catch (e) {
-        console.warn(`${LOG_PREFIX} Failed to apply suggestion preview`, e);
-      }
+      const mark = this.applySimplePreviewAtRange(doc, rangesToHighlight, i, op, proposedText);
+      if (mark && !nodeToScrollTo) nodeToScrollTo = mark;
     }
 
     return nodeToScrollTo;
+  }
+
+  /**
+   * Applies one op's preview mark at ranges[index]; returns null when the op
+   * does not target that range or the DOM mutation failed.
+   */
+  private applySimplePreviewAtRange(
+    doc: Document,
+    ranges: HighlightRange[],
+    index: number,
+    op: Suggestion["op"],
+    proposedText: string | null,
+  ): HTMLElement | null {
+    try {
+      return this.previewOpAtRange(doc, ranges, index, op, proposedText);
+    } catch (e) {
+      console.warn(`${LOG_PREFIX} Failed to apply suggestion preview`, e);
+      return null;
+    }
+  }
+
+  /**
+   * Returns the preview mark for ranges[index] under the given op, or null when
+   * the op does not produce a mark there (e.g. inserts apply to edge ranges only).
+   */
+  private previewOpAtRange(
+    doc: Document,
+    ranges: HighlightRange[],
+    index: number,
+    op: Suggestion["op"],
+    proposedText: string | null,
+  ): HTMLElement | null {
+    if (op === "delete") return this.previewDeleteRange(doc, ranges[index]);
+    if (op === "insert_before") return this.previewInsertBeforeRange(doc, ranges, index, proposedText);
+    if (op === "insert_after") return this.previewInsertAfterRange(doc, ranges, index, proposedText);
+    return null;
+  }
+
+  /**
+   * Wraps the delete-target range in a preview delete mark.
+   */
+  private previewDeleteRange(doc: Document, target: HighlightRange): HTMLElement {
+    const range = doc.createRange();
+    range.setStart(target.node, target.startOffset);
+    range.setEnd(target.node, target.endOffset);
+
+    const deleteMark = doc.createElement("mark");
+    deleteMark.className = "lda-highlight lda-highlight-preview lda-preview-delete";
+    range.surroundContents(deleteMark);
+    this.activePreviewElements.push(deleteMark);
+    return deleteMark;
+  }
+
+  /**
+   * Inserts the proposed text before the first matched range.
+   */
+  private previewInsertBeforeRange(
+    doc: Document,
+    ranges: HighlightRange[],
+    index: number,
+    proposedText: string | null,
+  ): HTMLElement | null {
+    if (index !== 0 || !proposedText) return null;
+
+    const range = doc.createRange();
+    range.setStart(ranges[index].node, ranges[index].startOffset);
+    range.setEnd(ranges[index].node, ranges[index].endOffset);
+    return this.insertPreviewMark(doc, range, proposedText);
+  }
+
+  /**
+   * Inserts the proposed text after the last matched range.
+   */
+  private previewInsertAfterRange(
+    doc: Document,
+    ranges: HighlightRange[],
+    index: number,
+    proposedText: string | null,
+  ): HTMLElement | null {
+    if (index !== ranges.length - 1 || !proposedText) return null;
+
+    const endPoint = doc.createRange();
+    endPoint.setStart(ranges[index].node, ranges[index].endOffset);
+    endPoint.setEnd(ranges[index].node, ranges[index].endOffset);
+    return this.insertPreviewMark(doc, endPoint, proposedText);
+  }
+
+  /**
+   * Creates the insert preview mark and places it at the given (collapsed) point.
+   */
+  private insertPreviewMark(doc: Document, point: Range, proposedText: string): HTMLElement {
+    const insertMark = doc.createElement("mark");
+    insertMark.className = "lda-highlight lda-highlight-preview lda-preview-insert";
+    insertMark.textContent = proposedText;
+    point.insertNode(insertMark);
+    this.activePreviewElements.push(insertMark);
+    return insertMark;
   }
 
   /**
@@ -606,46 +712,78 @@ export class TextHighlighter implements HighlightPort {
     }
 
     const doc = this.getDocument();
-    const blockEl = this.getBlockElement(blockId);
+    const ranges = this.resolveSuggestionRanges(doc, blockId, suggestion.selector);
+    if (!ranges) return;
 
-    if (!blockEl) return;
+    const nodeToScrollTo = this.applySuggestionPreview(doc, ranges, suggestion);
+    this.scrollToElement(nodeToScrollTo);
+  }
+
+  /**
+   * Resolves the DOM ranges a suggestion's selector matches in its target block.
+   * Returns null when the match or the ranges cannot be resolved.
+   */
+  private resolveSuggestionRanges(
+    doc: Document,
+    blockId: string,
+    selector: TextQuoteSelector,
+  ): HighlightRange[] | null {
+    const matchData = this.findSuggestionMatch(doc, blockId, selector);
+    if (!matchData) return null;
+
+    const ranges = this.getHighlightRanges(
+      matchData.textNodes,
+      matchData.startOffset,
+      matchData.endOffset,
+    );
+    if (ranges.length === 0) {
+      console.warn(`${LOG_PREFIX} Could not map suggestion match back to DOM ranges.`);
+      return null;
+    }
+    return ranges;
+  }
+
+  /**
+   * Locates the suggestion text in the target block itself, falling back to
+   * descendant blocks when the text lives in a child.
+   */
+  private findSuggestionMatch(
+    doc: Document,
+    blockId: string,
+    selector: TextQuoteSelector,
+  ): MatchInTextNodes | null {
+    const blockEl = this.getBlockElement(blockId);
+    if (!blockEl) return null;
 
     const containers = this.getTextContainers(blockEl);
-    if (containers.length === 0) return;
+    if (containers.length === 0) return null;
 
-    let matchData = this.findMatchInContainers(doc, containers, suggestion.selector);
-    if (!matchData) {
-      // Fallback: text may live in a descendant block
-      matchData = this.findMatchInDescendants(doc, blockEl, suggestion.selector);
-    }
-    if (!matchData) {
+    const matchData = this.findMatchInContainers(doc, containers, selector);
+    if (matchData) return matchData;
+
+    const descendantMatch = this.findMatchInDescendants(doc, blockEl, selector);
+    if (!descendantMatch) {
       console.warn(
         `${LOG_PREFIX} Could not find text match for suggestion preview in block or descendants.`,
       );
-      return;
     }
+    return descendantMatch;
+  }
 
-    const { textNodes, startOffset: matchStartOffset, endOffset: matchEndOffset } = matchData;
-
-    const rangesToHighlight = this.getHighlightRanges(textNodes, matchStartOffset, matchEndOffset);
-    if (rangesToHighlight.length === 0) {
-      console.warn(`${LOG_PREFIX} Could not map suggestion match back to DOM ranges.`);
-      return;
-    }
-
+  /**
+   * Applies the suggestion's preview: stacked word-level diff for
+   * replace/rewrite_span, simple mark-based rendering otherwise.
+   */
+  private applySuggestionPreview(
+    doc: Document,
+    ranges: HighlightRange[],
+    suggestion: Suggestion,
+  ): HTMLElement | null {
     const { op, proposed_text } = suggestion;
-    let nodeToScrollTo: HTMLElement | null = null;
-
-    // For replace/rewrite_span: use stacked word-level diff
     if ((op === "replace" || op === "rewrite_span") && proposed_text) {
-      nodeToScrollTo = this.applyReplacementPreview(doc, rangesToHighlight, proposed_text);
-    } else {
-      nodeToScrollTo = this.applySimplePreview(doc, rangesToHighlight, op, proposed_text);
+      return this.applyReplacementPreview(doc, ranges, proposed_text);
     }
-
-    if (nodeToScrollTo && nodeToScrollTo.scrollIntoView) {
-      nodeToScrollTo.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
+    return this.applySimplePreview(doc, ranges, op, proposed_text);
   }
 
   /**
@@ -653,42 +791,74 @@ export class TextHighlighter implements HighlightPort {
    */
   public clearPreview(): void {
     for (const el of this.activePreviewElements) {
-      if (!el.parentNode) continue;
-
-      if (el.hasAttribute("data-lda-preview-wrapper")) {
-        // Stacked word-diff wrapper: reconstruct original text from
-        // common text + unified-removed parts (which hold original words)
-        let originalText = "";
-        for (const child of Array.from(el.children)) {
-          const span = child as HTMLElement;
-          if (span.classList.contains("unified-replacement")) {
-            // The removed text is the original
-            const removedSpan = span.querySelector(".unified-removed");
-            originalText += removedSpan?.textContent || "";
-          } else if (span.classList.contains("unified-removed")) {
-            // Pure removal (text that was in original but not in proposed)
-            originalText += span.textContent || "";
-          } else if (!span.classList.contains("unified-added")) {
-            // Common text
-            originalText += span.textContent || "";
-          }
-          // unified-added without replacement container: skip (was purely added)
-        }
-        const textNode = el.ownerDocument.createTextNode(originalText);
-        el.parentNode.replaceChild(textNode, el);
-      } else if (el.classList.contains("lda-preview-insert")) {
-        // Purely inserted element — remove entirely
-        el.parentNode.removeChild(el);
-      } else {
-        // Wrapped element (delete target) — unwrap it
-        const parent = el.parentNode;
-        while (el.firstChild) {
-          parent.insertBefore(el.firstChild, el);
-        }
-        parent.removeChild(el);
-      }
+      if (el.parentNode) this.removePreviewElement(el, el.parentNode);
     }
     this.activePreviewElements = [];
+  }
+
+  /**
+   * Removes one preview element from the DOM according to its kind.
+   */
+  private removePreviewElement(el: HTMLElement, parent: Node): void {
+    if (el.hasAttribute("data-lda-preview-wrapper")) {
+      this.restoreWrapperOriginalText(el, parent);
+    } else if (el.classList.contains("lda-preview-insert")) {
+      // Purely inserted element — remove entirely
+      parent.removeChild(el);
+    } else {
+      // Wrapped element (delete target) — unwrap it
+      this.unwrapElement(el, parent);
+    }
+  }
+
+  /**
+   * Replaces a stacked word-diff wrapper with a single text node holding the
+   * original text (common text + unified-removed parts).
+   */
+  private restoreWrapperOriginalText(el: HTMLElement, parent: Node): void {
+    const originalText = this.reconstructOriginalText(el);
+    const textNode = el.ownerDocument.createTextNode(originalText);
+    parent.replaceChild(textNode, el);
+  }
+
+  /**
+   * Rebuilds the original text represented by a preview wrapper's children.
+   */
+  private reconstructOriginalText(el: HTMLElement): string {
+    let originalText = "";
+    for (const child of Array.from(el.children)) {
+      originalText += this.originalTextOfPart(child);
+    }
+    return originalText;
+  }
+
+  /**
+   * Returns the original-text contribution of one preview wrapper child:
+   * replacement containers contribute their removed words, purely added spans
+   * contribute nothing, everything else (common or removed text) is original.
+   */
+  private originalTextOfPart(span: Element): string {
+    if (span.classList.contains("unified-replacement")) {
+      // The removed text is the original
+      const removedSpan = span.querySelector(".unified-removed");
+      return removedSpan?.textContent || "";
+    }
+    if (span.classList.contains("unified-added")) {
+      // unified-added without replacement container: skip (was purely added)
+      return "";
+    }
+    // Pure removal or common text: both hold original words
+    return span.textContent || "";
+  }
+
+  /**
+   * Unwraps an element, moving its children to its former position.
+   */
+  private unwrapElement(el: HTMLElement, parent: Node): void {
+    while (el.firstChild) {
+      parent.insertBefore(el.firstChild, el);
+    }
+    parent.removeChild(el);
   }
 }
 

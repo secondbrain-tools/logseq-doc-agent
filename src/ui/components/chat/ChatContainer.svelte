@@ -27,7 +27,6 @@ interface Props {
   ) => void;
   onClose: () => void;
   onReset: () => void;
-  onNewChat?: () => void;
   onLoadChatlog?: (id: string) => void;
   onListChatlogs?: () => Promise<ChatlogMetadata[]>;
   onDeleteChatlog?: (id: string) => void;

@@ -228,15 +228,6 @@ describe("Services", () => {
     expect(errorSpy).toHaveBeenCalledWith("[Services] Error initializing agents:", failure);
   });
 
-  it("setPluginId updates the plugin id", async () => {
-    const { Services } = await import("./services");
-    const services = Services.initializeWithApi({ mode: "legacy" } as any);
-
-    services.setPluginId("custom-plugin-id");
-
-    expect(services.pluginID).toBe("custom-plugin-id");
-  });
-
   it("dispose tears down child services and clears the exposed test api", async () => {
     const { Services } = await import("./services");
     const services = Services.initializeWithApi({ mode: "legacy" } as any);

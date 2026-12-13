@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { SuggestionSchema, TextQuoteSelectorSchema } from "./entity";
+import { TextQuoteSelectorSchema } from "./entity";
 
-export const ContextScopeSchema = z.object({
+const ContextScopeSchema = z.object({
   includeDocument: z.boolean(),
   includeEvaluation: z.boolean(),
 });

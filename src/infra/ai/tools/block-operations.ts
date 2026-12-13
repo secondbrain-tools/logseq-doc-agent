@@ -1,33 +1,7 @@
 import { type ParsedBlock, type InsertedNode } from "./subtree-parser";
-import type { LogseqBlock } from "./types";
 import type { MergeEntity } from "../../../domain/merge/entity";
 import { LDA_MERGE_PROPERTY } from "../../../domain/logseq/properties";
 import { getCurrentLogseqApi } from "../../logseq";
-
-/**
- * Removes all children of a given block.
- *
- * @param blockUuid The UUID of the parent block
- */
-export async function removeAllChildren(blockUuid: string): Promise<void> {
-  const logseq = getCurrentLogseqApi();
-
-  try {
-    const block = await logseq.getBlock(blockUuid, { includeChildren: true });
-    if (block && block.children && block.children.length > 0) {
-      // Delete text children in reverse order to avoid index shifting issues (though UUIDs should be safe)
-      // Note: Logseq API removeBlock takes UUID
-      for (const child of [...block.children].reverse()) {
-        if (typeof child === "object" && child !== null && "uuid" in child && child.uuid) {
-          await logseq.deleteBlock(child.uuid as string);
-        }
-      }
-    }
-  } catch (e) {
-    console.error(`[BlockOperations] Error removing children of ${blockUuid}:`, e);
-    throw e;
-  }
-}
 
 /**
  * Recursively inserts a parsed block tree into Logseq.

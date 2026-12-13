@@ -7,14 +7,12 @@ import { clickHandler } from "../../util/actions";
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  onNewChat: () => void;
   onLoadChatlog: (id: string) => void;
   onDeleteChatlog: (id: string) => void;
   onListChatlogs: () => Promise<ChatlogMetadata[]>;
 }
 
-let { isOpen, onClose, onNewChat, onLoadChatlog, onDeleteChatlog, onListChatlogs }: Props =
-  $props();
+let { isOpen, onClose, onLoadChatlog, onDeleteChatlog, onListChatlogs }: Props = $props();
 
 let chatlogs: ChatlogMetadata[] = $state([]);
 let searchQuery = $state("");
@@ -89,16 +87,7 @@ function formatDate(isoString: string): string {
   }
 }
 
-function getGroupLabel(date: Date): string {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const target = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const diffTime = today.getTime() - target.getTime();
-  const diffDays = diffTime / (1000 * 60 * 60 * 24);
-
-  if (diffDays === 0) return "Today";
-  if (diffDays === 1) return "Yesterday";
-
+function localeFirstDayOfWeek(): number {
   // Determine start of the week using locale
   let firstDayOfWeek = 1; // Default to Monday
   try {
@@ -115,32 +104,55 @@ function getGroupLabel(date: Date): string {
   } catch (e) {
     // Fallback for environments without advanced Intl support
   }
+  return firstDayOfWeek;
+}
 
+function recentDayLabel(diffDays: number): string | null {
+  if (diffDays === 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  return null;
+}
+
+function weekLabel(target: Date, today: Date): string | null {
+  const firstDayOfWeek = localeFirstDayOfWeek();
   const dayOfWeek = today.getDay(); // 0 (Sun) - 6 (Sat)
   // correct to 0-6 relative to firstDayOfWeek
   const activeDay = (dayOfWeek - firstDayOfWeek + 7) % 7;
 
   const startOfThisWeek = new Date(today);
   startOfThisWeek.setDate(today.getDate() - activeDay);
-
   if (target >= startOfThisWeek) return "This Week";
 
   const startOfLastWeek = new Date(startOfThisWeek);
   startOfLastWeek.setDate(startOfThisWeek.getDate() - 7);
-
   if (target >= startOfLastWeek) return "Last Week";
 
-  if (now.getMonth() === date.getMonth() && now.getFullYear() === date.getFullYear())
+  return null;
+}
+
+function monthLabel(date: Date, now: Date): string | null {
+  if (date.getMonth() === now.getMonth() && date.getFullYear() === now.getFullYear()) {
     return "This Month";
+  }
 
   const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   if (
     date.getMonth() === lastMonthDate.getMonth() &&
     date.getFullYear() === lastMonthDate.getFullYear()
-  )
+  ) {
     return "Last Month";
+  }
 
-  return "Older";
+  return null;
+}
+
+function getGroupLabel(date: Date): string {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const target = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const diffDays = (today.getTime() - target.getTime()) / (1000 * 60 * 60 * 24);
+
+  return recentDayLabel(diffDays) ?? weekLabel(target, today) ?? monthLabel(date, now) ?? "Older";
 }
 
 function groupedChatlogs() {
@@ -180,6 +192,56 @@ function groupedChatlogs() {
 }
 </script>
 
+{#snippet historyItem(chatlog: ChatlogMetadata)}
+  <div
+    class="lda-history-item"
+    use:clickHandler={() => handleSelect(chatlog.id)}
+    onkeydown={(event) => handleItemKeydown(event, chatlog.id)}
+    role="button"
+    tabindex="0"
+    aria-label={`Open chat history item ${chatlog.title || chatlog.id}`}
+  >
+    <div class="lda-history-item-content">
+      <div class="lda-history-item-title">
+        {chatlog.title || chatlog.id}
+      </div>
+      <div class="lda-history-item-meta">
+        <span>{formatDate(chatlog.updated || chatlog.created)}</span>
+      </div>
+    </div>
+    {@render deleteButton(chatlog)}
+  </div>
+{/snippet}
+
+{#snippet deleteButton(chatlog: ChatlogMetadata)}
+  <button
+    class="lda-history-item-delete {deleteConfirmId === chatlog.id ? 'confirm' : ''}"
+    use:clickHandler={(e) => handleDelete(chatlog.id, e)}
+    title={deleteConfirmId === chatlog.id ? "Click again to confirm" : "Delete"}
+  >
+    {#if deleteConfirmId === chatlog.id}
+      ✓
+    {:else}
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <polyline points="3 6 5 6 21 6"></polyline>
+        <path
+          d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
+        ></path>
+      </svg>
+    {/if}
+  </button>
+{/snippet}
+
 <ChatModal {isOpen} {onClose}>
   {#snippet headerActions()}
     <input
@@ -205,49 +267,7 @@ function groupedChatlogs() {
           </div>
           <div class="lda-history-group-items">
             {#each group.items as chatlog (chatlog.id)}
-              <div
-                class="lda-history-item"
-                use:clickHandler={() => handleSelect(chatlog.id)}
-                onkeydown={(event) => handleItemKeydown(event, chatlog.id)}
-                role="button"
-                tabindex="0"
-                aria-label={`Open chat history item ${chatlog.title || chatlog.id}`}
-              >
-                <div class="lda-history-item-content">
-                  <div class="lda-history-item-title">
-                    {chatlog.title || chatlog.id}
-                  </div>
-                  <div class="lda-history-item-meta">
-                    <span>{formatDate(chatlog.updated || chatlog.created)}</span>
-                  </div>
-                </div>
-                <button
-                  class="lda-history-item-delete {deleteConfirmId === chatlog.id ? 'confirm' : ''}"
-                  use:clickHandler={(e) => handleDelete(chatlog.id, e)}
-                  title={deleteConfirmId === chatlog.id ? "Click again to confirm" : "Delete"}
-                >
-                  {#if deleteConfirmId === chatlog.id}
-                    ✓
-                  {:else}
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    >
-                      <polyline points="3 6 5 6 21 6"></polyline>
-                      <path
-                        d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
-                      ></path>
-                    </svg>
-                  {/if}
-                </button>
-              </div>
+              {@render historyItem(chatlog)}
             {/each}
           </div>
         </div>

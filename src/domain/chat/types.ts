@@ -1,4 +1,4 @@
-export type Role = "user" | "assistant" | "system" | "tool";
+type Role = "user" | "assistant" | "system" | "tool";
 
 export interface ContextItem {
   id: string; // UUID of the page or block

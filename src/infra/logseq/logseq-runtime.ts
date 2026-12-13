@@ -2,9 +2,9 @@ import type { LogseqApi } from "../../application/ports/logseq-ports";
 import type { BlockEntity } from "@logseq/libs/dist/LSPlugin.user";
 import "@logseq/libs";
 
-export type LogseqRuntimeMode = "legacy" | "db";
+type LogseqRuntimeMode = "legacy" | "db";
 
-export interface LogseqRuntimeInfo {
+interface LogseqRuntimeInfo {
   mode: LogseqRuntimeMode;
   reasons: string[];
   capabilities: {
@@ -20,18 +20,40 @@ function getLogseq(): any {
   return (window as any).logseq;
 }
 
+/** Fields of a Logseq graph descriptor consulted by the DB heuristic. */
+interface GraphDescriptor {
+  path?: unknown;
+  url?: unknown;
+  name?: unknown;
+}
+
+function graphField(graph: GraphDescriptor | null | undefined, key: "path" | "url" | "name"): string {
+  const value = graph?.[key];
+  return value ? String(value).toLowerCase() : "";
+}
+
+function graphPath(graph: GraphDescriptor | null | undefined): string {
+  return graphField(graph, "path") || graphField(graph, "url");
+}
+
+function graphPathLooksDb(graph: GraphDescriptor | null | undefined): boolean {
+  return /\/graphs\/|\\graphs\\/.test(graphPath(graph));
+}
+
+function graphNameLooksDb(graph: GraphDescriptor | null | undefined): boolean {
+  const name = graphField(graph, "name");
+  return name === "demo" || name.includes("db");
+}
+
 function looksLikeDbGraph(graph: any): { path: boolean; name: boolean; reasons: string[] } {
   const reasons: string[] = [];
-  const path = String(graph?.path || graph?.url || "").toLowerCase();
-  const name = String(graph?.name || "").toLowerCase();
+  const path = graphPathLooksDb(graph);
+  const name = graphNameLooksDb(graph);
 
-  const pathMatch = /\/graphs\/|\\graphs\\/.test(path);
-  const nameMatch = name === "demo" || name.includes("db");
+  if (path) reasons.push(`graph path matched DB heuristic: ${graphPath(graph)}`);
+  if (name) reasons.push(`graph name matched DB heuristic: ${graphField(graph, "name")}`);
 
-  if (pathMatch) reasons.push(`graph path matched DB heuristic: ${path}`);
-  if (nameMatch) reasons.push(`graph name matched DB heuristic: ${name}`);
-
-  return { path: pathMatch, name: nameMatch, reasons };
+  return { path: path, name: name, reasons };
 }
 
 export async function detectLogseqRuntime(): Promise<LogseqRuntimeInfo> {
@@ -305,20 +327,35 @@ export class LegacyLogseqApi extends BaseLogseqApi {
   }
 }
 
-export class DbLogseqApi extends BaseLogseqApi {
+/** Page descriptor fields usable as alternate block-tree lookup refs in DB graphs. */
+interface PageRefDescriptor {
+  id?: string | number;
+  uuid?: BlockId;
+  name?: BlockId;
+  originalName?: BlockId;
+}
+
+function pushBlockRef(refs: BlockId[], ref: BlockId | undefined): void {
+  if (ref) refs.push(ref);
+}
+
+function pageLookupRefs(pageName: string, page: PageRefDescriptor | null | undefined): BlockId[] {
+  const refs: BlockId[] = [pageName];
+  if (page == null) return refs;
+  if (page.id !== undefined) refs.push(String(page.id));
+  pushBlockRef(refs, page.uuid);
+  pushBlockRef(refs, page.name);
+  pushBlockRef(refs, page.originalName);
+  return refs;
+}
+
+class DbLogseqApi extends BaseLogseqApi {
   constructor() {
     super("db");
   }
 
-  override async getPageBlocksTree(pageName: string): Promise<BlockEntity[]> {
-    const attempts = [pageName];
-    const page = await this.getPage(pageName);
-    if (page?.id !== undefined) attempts.push(String(page.id));
-    if (page?.uuid) attempts.push(page.uuid);
-    if (page?.name) attempts.push(page.name);
-    if (page?.originalName) attempts.push(page.originalName);
-
-    for (const ref of attempts) {
+  private async fetchPageBlocksTree(refs: BlockId[]): Promise<BlockEntity[]> {
+    for (const ref of refs) {
       try {
         const result = await this.api.Editor.getPageBlocksTree(ref);
         if (Array.isArray(result)) return result;
@@ -327,6 +364,11 @@ export class DbLogseqApi extends BaseLogseqApi {
       }
     }
     return [];
+  }
+
+  override async getPageBlocksTree(pageName: string): Promise<BlockEntity[]> {
+    const page = await this.getPage(pageName);
+    return this.fetchPageBlocksTree(pageLookupRefs(pageName, page));
   }
 }
 

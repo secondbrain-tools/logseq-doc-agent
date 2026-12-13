@@ -2,8 +2,6 @@ import type { ComponentInjector, LogseqApi, StyleInjector } from "../ports";
 import { InjectionPosition } from "../../domain/logseq";
 import { parseEvaluation, type BlockEvaluation } from "../../domain/evaluation/entity";
 import { LDA_EVALUATION_PROPERTY } from "../../domain/logseq/properties";
-import BlockEvaluationComponent from "../../ui/components/evaluation/BlockEvaluation.svelte";
-import PageEvaluationToolbar from "../../ui/components/evaluation/PageEvaluationToolbar.svelte";
 import cssContent from "../../ui/styles/evaluation-components.css?raw";
 import { BaseBlockInjector, type InjectionConfig } from "../services/base-injector";
 import { mount, unmount } from "svelte";
@@ -66,7 +64,7 @@ export class InjectEvaluationsUseCase extends BaseBlockInjector<BlockEvaluation>
       this.hidePageToolbar();
     } else {
       const uuids = blocks.map((b: any) => b.uuid);
-      this.showPageToolbar(count, uuids);
+      void this.showPageToolbar(count, uuids);
     }
   }
 
@@ -75,12 +73,12 @@ export class InjectEvaluationsUseCase extends BaseBlockInjector<BlockEvaluation>
     return doc.getElementById(TOOLBAR_CONTAINER_ID);
   }
 
-  private showPageToolbar(count: number, uuids: string[]) {
+  private async showPageToolbar(count: number, uuids: string[]) {
     const container = this.getToolbarContainer();
 
     if (!container) {
       console.warn("[InjectEvaluations] Toolbar container not found, will retry...");
-      setTimeout(() => this.showPageToolbar(count, uuids), 200);
+      setTimeout(() => void this.showPageToolbar(count, uuids), 200);
       return;
     }
 
@@ -88,6 +86,11 @@ export class InjectEvaluationsUseCase extends BaseBlockInjector<BlockEvaluation>
 
     if (!this.pageToolbarApp) {
       this.evaluationState = new EvaluationState(count, uuids);
+
+      // Dynamic import breaks the services <-> usecase <-> component import cycle.
+      const { default: PageEvaluationToolbar } = await import(
+        "../../ui/components/evaluation/PageEvaluationToolbar.svelte"
+      );
 
       this.pageToolbarApp = mount(PageEvaluationToolbar, {
         target: container,
@@ -124,8 +127,10 @@ export class InjectEvaluationsUseCase extends BaseBlockInjector<BlockEvaluation>
     };
   }
 
-  protected getComponent(): any {
-    return BlockEvaluationComponent;
+  // Dynamic import breaks the services <-> usecase <-> component import cycle;
+  // the component must load on demand at injection time.
+  protected getComponent(): Promise<any> {
+    return import("../../ui/components/evaluation/BlockEvaluation.svelte").then((m) => m.default);
   }
 
   protected getPropertyName(): string {

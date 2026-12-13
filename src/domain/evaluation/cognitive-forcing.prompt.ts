@@ -1,4 +1,4 @@
-export interface CognitiveForcingOptions {
+interface CognitiveForcingOptions {
   suggestionAlternatives: number;
   preCommitmentPrompt: boolean;
   counterargument: boolean;

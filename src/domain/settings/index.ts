@@ -11,14 +11,14 @@ export interface SettingSchemaDesc {
   [key: string]: any;
 }
 
-export interface ModelDefinition {
+interface ModelDefinition {
   label: string;
   value: string;
   defaultEnabled: boolean;
   supportsReasoning?: boolean;
 }
 
-export interface ProviderDefinition {
+interface ProviderDefinition {
   id: string;
   label: string;
   apiKeySettingKey: string;
@@ -115,20 +115,3 @@ export function parseOpenAICompatProviders(
 
 // ---- end OpenAI Compatible ----
 
-// Helper to get all models for backward compatibility or direct access if needed
-export const ALL_MODELS = PROVIDERS.flatMap((p) =>
-  p.models.map((m) => ({
-    label: `${p.label}: ${m.label}`,
-    value: m.value,
-    provider: p.id,
-  })),
-);
-
-export const getProviderForModel = (modelValue: string) => {
-  for (const provider of PROVIDERS) {
-    if (provider.models.find((m) => m.value === modelValue)) {
-      return provider.id;
-    }
-  }
-  return "openai"; // Default fallback
-};

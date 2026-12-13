@@ -6,9 +6,83 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { wrapLanguageModel, extractReasoningMiddleware, type LanguageModel } from "ai";
 import { OPENAI_COMPAT_ID_PREFIX, OPENAI_COMPAT_KEY_PREFIX } from "../../domain/settings/index";
 
-export interface ModelConfig {
+interface ModelConfig {
   model: LanguageModel;
   options: any;
+}
+
+/** Minimal typed view of the Logseq global settings object. */
+interface LogseqGlobal {
+  settings?: Record<string, unknown>;
+}
+
+// Access logseq settings from window object safely
+function logseqSettings(): Record<string, unknown> {
+  const win = window as Window & LogseqGlobal;
+  return win.logseq?.settings || {};
+}
+
+// Per-provider model constructors, dispatched by exact provider id.
+// Looked up via Object.hasOwn so inherited Object.prototype keys (e.g. "toString")
+// are never mistaken for a supported provider.
+const PROVIDER_MODEL_FACTORIES: Record<
+  string,
+  (modelId: string, apiKey: string) => LanguageModel
+> = {
+  openai: (modelId, apiKey) => createOpenAI({ apiKey })(modelId),
+  anthropic: (modelId, apiKey) => createAnthropic({ apiKey })(modelId),
+  google: (modelId, apiKey) => createGoogle({ apiKey })(modelId),
+  mistral: (modelId, apiKey) =>
+    // Raw model, middleware applied in configureModel if needed
+    createMistral({ apiKey })(modelId),
+};
+
+// For dynamic OpenAI-compatible providers the key is oc_<userID>_apiKey;
+// for all others it follows the <providerId>ApiKey convention.
+function apiKeySettingsKey(providerId: string): string {
+  return providerId.startsWith(OPENAI_COMPAT_ID_PREFIX)
+    ? `${OPENAI_COMPAT_KEY_PREFIX}${providerId.slice(OPENAI_COMPAT_ID_PREFIX.length)}_apiKey`
+    : `${providerId}ApiKey`;
+}
+
+function requireApiKey(settings: Record<string, unknown>, providerId: string): string {
+  const value = settings[apiKeySettingsKey(providerId)];
+  if (typeof value !== "string" || !value) {
+    throw new Error(`API key for provider ${providerId} not found in settings.`);
+  }
+  return value;
+}
+
+// Dynamic OpenAI-compatible provider: providerId = "openai_compat_<userID>"
+function createOpenAICompatibleModel(
+  modelId: string,
+  providerId: string,
+  apiKey: string,
+  settings: Record<string, unknown>,
+): LanguageModel {
+  const userProviderId = providerId.slice(OPENAI_COMPAT_ID_PREFIX.length);
+  const keyPrefix = `${OPENAI_COMPAT_KEY_PREFIX}${userProviderId}_`;
+
+  const nameSetting = settings[`${keyPrefix}name`];
+  const name =
+    typeof nameSetting === "string" && nameSetting.length > 0 ? nameSetting : userProviderId;
+  const baseURLSetting = settings[`${keyPrefix}baseURL`];
+  const baseURL = typeof baseURLSetting === "string" ? baseURLSetting : "";
+  const includeUsage = settings[`${keyPrefix}includeUsage`] === true;
+
+  if (!baseURL) {
+    throw new Error(
+      `Base URL for OpenAI-compatible provider "${userProviderId}" is not configured in settings.`,
+    );
+  }
+
+  const compatibleProvider = createOpenAICompatible({
+    name,
+    apiKey,
+    baseURL,
+    includeUsage,
+  });
+  return compatibleProvider(modelId);
 }
 
 export class ModelFactory {
@@ -17,77 +91,23 @@ export class ModelFactory {
   }
 
   private createModel(modelId: string, providerId: string): LanguageModel {
-    // Access logseq settings from window object safely
-    const logseq = (window as any).logseq;
-    const settings = logseq?.settings || {};
+    const settings = logseqSettings();
+    const apiKey = requireApiKey(settings, providerId);
 
-    // For dynamic OpenAI-compatible providers the key is oc_<userID>_apiKey;
-    // for all others it follows the <providerId>ApiKey convention.
-    const apiKeySettingsKey = providerId.startsWith(OPENAI_COMPAT_ID_PREFIX)
-      ? `${OPENAI_COMPAT_KEY_PREFIX}${providerId.slice(OPENAI_COMPAT_ID_PREFIX.length)}_apiKey`
-      : `${providerId}ApiKey`;
-    const apiKey = settings[apiKeySettingsKey] as string;
-
-    if (!apiKey) {
-      throw new Error(`API key for provider ${providerId} not found in settings.`);
+    const exactFactory = Object.hasOwn(PROVIDER_MODEL_FACTORIES, providerId)
+      ? PROVIDER_MODEL_FACTORIES[providerId]
+      : undefined;
+    if (exactFactory) {
+      return exactFactory(modelId, apiKey);
     }
-
-    let model: LanguageModel;
-    if (providerId === "openai") {
-      const openai = createOpenAI({
-        apiKey: apiKey,
-      });
-      model = openai(modelId);
-    } else if (providerId === "anthropic") {
-      const anthropic = createAnthropic({
-        apiKey: apiKey,
-      });
-      model = anthropic(modelId);
-    } else if (providerId === "google") {
-      const google = createGoogle({
-        apiKey: apiKey,
-      });
-      model = google(modelId);
-    } else if (providerId === "mistral") {
-      const mistral = createMistral({
-        apiKey: apiKey,
-      });
-      // Raw model, middleware applied in configureModel if needed
-      model = mistral(modelId);
-    } else if (providerId.startsWith(OPENAI_COMPAT_ID_PREFIX)) {
-      // Dynamic OpenAI-compatible provider: providerId = "openai_compat_<userID>"
-      const userProviderId = providerId.slice(OPENAI_COMPAT_ID_PREFIX.length);
-      const keyPrefix = `${OPENAI_COMPAT_KEY_PREFIX}${userProviderId}_`;
-
-      const name = (settings[`${keyPrefix}name`] as string) || userProviderId;
-      const baseURL = settings[`${keyPrefix}baseURL`] as string;
-      const includeUsage = settings[`${keyPrefix}includeUsage`] === true;
-
-      if (!baseURL) {
-        throw new Error(
-          `Base URL for OpenAI-compatible provider "${userProviderId}" is not configured in settings.`,
-        );
-      }
-
-      const compatibleProvider = createOpenAICompatible({
-        name,
-        apiKey,
-        baseURL,
-        includeUsage,
-      });
-      model = compatibleProvider(modelId);
-    } else {
-      throw new Error(`Provider ${providerId} not supported yet.`);
+    if (providerId.startsWith(OPENAI_COMPAT_ID_PREFIX)) {
+      return createOpenAICompatibleModel(modelId, providerId, apiKey, settings);
     }
-
-    return model;
+    throw new Error(`Provider ${providerId} not supported yet.`);
   }
 
   public isStreamingDisabled(modelId: string, providerId: string): boolean {
-    const logseq = (window as any).logseq;
-    const settings = logseq?.settings || {};
-    const disableStreamingKey = `disable_streaming_${providerId}_${modelId}`;
-    return settings[disableStreamingKey] === true;
+    return logseqSettings()[`disable_streaming_${providerId}_${modelId}`] === true;
   }
 
   public configureModel(

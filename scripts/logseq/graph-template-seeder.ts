@@ -1,12 +1,24 @@
+import type { Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { _electron as electron, type Page } from "@playwright/test";
+import { type ParsedBlock, parseSubtree } from "../../src/infra/ai/tools/subtree-parser";
 import { ensureGraphOpen } from "./graph-bootstrap";
-import { parseSubtree, type ParsedBlock } from "../../src/infra/ai/tools/subtree-parser";
 
 interface TemplatePage {
   name: string;
   tree: ParsedBlock;
+}
+
+async function collectEntryMarkdownFiles(rootDir: string, entry: Dirent): Promise<string[]> {
+  const entryPath = path.join(rootDir, entry.name);
+  if (entry.isDirectory()) {
+    return collectMarkdownFiles(entryPath);
+  }
+  if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
+    return [entryPath];
+  }
+  return [];
 }
 
 async function collectMarkdownFiles(rootDir: string): Promise<string[]> {
@@ -14,12 +26,7 @@ async function collectMarkdownFiles(rootDir: string): Promise<string[]> {
   const files: string[] = [];
 
   for (const entry of entries) {
-    const entryPath = path.join(rootDir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await collectMarkdownFiles(entryPath)));
-    } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) {
-      files.push(entryPath);
-    }
+    files.push(...(await collectEntryMarkdownFiles(rootDir, entry)));
   }
 
   return files.sort((a, b) => a.localeCompare(b));
@@ -59,26 +66,41 @@ interface LogseqApiProbe {
 
 async function probeLogseqApi(window: Page): Promise<LogseqApiProbe> {
   return window.evaluate(() => {
-    const topWindow = window as any;
-    const iframes = Array.from(document.querySelectorAll("iframe")).map((iframe) => {
-      let hasLogseq = false;
-      let hasEditor = false;
-
+    function probeIframeApi(iframe: HTMLIFrameElement): { Editor?: unknown } | undefined {
       try {
-        const iframeWindow = iframe.contentWindow as any;
-        hasLogseq = Boolean(iframeWindow?.logseq);
-        hasEditor = Boolean(iframeWindow?.logseq?.Editor);
+        return (iframe.contentWindow as { logseq?: { Editor?: unknown } } | null)?.logseq;
       } catch {
         // Ignore inaccessible iframes.
+        return undefined;
       }
+    }
 
+    function probeIframeFlags(iframe: HTMLIFrameElement): {
+      hasLogseq: boolean;
+      hasEditor: boolean;
+    } {
+      const api = probeIframeApi(iframe);
+      return {
+        hasLogseq: Boolean(api),
+        hasEditor: Boolean(api && api.Editor),
+      };
+    }
+
+    function probeIframe(iframe: HTMLIFrameElement): {
+      id: string;
+      src: string;
+      hasLogseq: boolean;
+      hasEditor: boolean;
+    } {
       return {
         id: iframe.id || "",
         src: iframe.getAttribute("src") || "",
-        hasLogseq,
-        hasEditor,
+        ...probeIframeFlags(iframe),
       };
-    });
+    }
+
+    const topWindow = window as any;
+    const iframes = Array.from(document.querySelectorAll("iframe")).map(probeIframe);
 
     return {
       ready: iframes.some((iframe) => iframe.hasEditor),
@@ -132,76 +154,154 @@ async function waitForLogseqApiReady(window: Page): Promise<void> {
   );
 }
 
+interface LogseqEditorApi {
+  Editor: {
+    getPage(name: unknown): unknown;
+    getPageBlocksTree(name: unknown): unknown;
+    deletePage(name: unknown): unknown;
+    createPage(
+      name: unknown,
+      properties: Record<string, never>,
+      options: { createFirstBlock: boolean; redirect: boolean },
+    ): unknown;
+    appendBlockInPage(name: unknown, content: unknown): unknown;
+    removeBlock(uuid: unknown): unknown;
+    removeBlockProperty(uuid: unknown, key: unknown): unknown;
+    insertBlock(parentUuid: unknown, content: unknown, options: unknown): unknown;
+  };
+}
+
 async function invokeLogseq<T>(
   window: Page,
   action: string,
   args: Record<string, unknown>,
 ): Promise<T> {
-  return window.evaluate(
+  return (await window.evaluate(
     async ({ action, args }: { action: string; args: Record<string, unknown> }) => {
-      try {
-        const topWindow = window as any;
-        const iframeCandidates = Array.from(document.querySelectorAll("iframe")).filter(
-          (iframe) => {
-            try {
-              return Boolean((iframe.contentWindow as any)?.logseq?.Editor);
-            } catch {
-              return false;
-            }
-          },
-        );
+      function findPluginIframeCandidates(): HTMLIFrameElement[] {
+        return Array.from(document.querySelectorAll("iframe")).filter((iframe) => {
+          try {
+            return Boolean(
+              (iframe.contentWindow as { logseq?: LogseqEditorApi } | null)?.logseq?.Editor,
+            );
+          } catch {
+            return false;
+          }
+        });
+      }
 
-        const preferredIframe =
-          iframeCandidates.find((iframe) => iframe.id.includes("logseq-doc-agent")) ||
-          iframeCandidates.find((iframe) =>
+      function choosePreferredIframe(candidates: HTMLIFrameElement[]): HTMLIFrameElement {
+        return (
+          candidates.find((iframe) => iframe.id.includes("logseq-doc-agent")) ||
+          candidates.find((iframe) =>
             (iframe.getAttribute("src") || "").includes("dist/index.html"),
           ) ||
-          iframeCandidates[0];
+          candidates[0]
+        );
+      }
 
-        const logseqApi = topWindow.logseq?.Editor
-          ? topWindow.logseq
-          : (preferredIframe?.contentWindow as any)?.logseq;
+      function iframeLogseqApi(
+        preferredIframe: HTMLIFrameElement | undefined,
+      ): LogseqEditorApi | undefined {
+        return (preferredIframe?.contentWindow as { logseq?: LogseqEditorApi } | null)?.logseq;
+      }
+
+      function resolveLogseqApi(
+        topWindow: { logseq?: LogseqEditorApi },
+        preferredIframe: HTMLIFrameElement | undefined,
+      ): LogseqEditorApi | undefined {
+        if (topWindow.logseq?.Editor) {
+          return topWindow.logseq;
+        }
+        return iframeLogseqApi(preferredIframe);
+      }
+
+      function formatLogseqError(error: unknown): string {
+        return error instanceof Error
+          ? error.message
+          : typeof error === "object" && error !== null
+            ? JSON.stringify(error)
+            : String(error);
+      }
+
+      const handlers: Record<
+        string,
+        (api: LogseqEditorApi, actionArgs: Record<string, unknown>) => unknown
+      > = {
+        getPage: (api, actionArgs) => api.Editor.getPage(actionArgs.name),
+        getPageBlocksTree: (api, actionArgs) => api.Editor.getPageBlocksTree(actionArgs.name),
+        deletePage: (api, actionArgs) => api.Editor.deletePage(actionArgs.name),
+        createPage: (api, actionArgs) =>
+          api.Editor.createPage(actionArgs.name, {}, { createFirstBlock: false, redirect: false }),
+        appendBlockInPage: (api, actionArgs) =>
+          api.Editor.appendBlockInPage(actionArgs.name, actionArgs.content),
+        deleteBlock: (api, actionArgs) => api.Editor.removeBlock(actionArgs.uuid),
+        removeBlockProperty: (api, actionArgs) =>
+          api.Editor.removeBlockProperty(actionArgs.uuid, actionArgs.key),
+        insertBlock: (api, actionArgs) =>
+          api.Editor.insertBlock(actionArgs.parentUuid, actionArgs.content, actionArgs.options),
+      };
+
+      function dispatchLogseqAction(logseqApi: LogseqEditorApi): unknown {
+        const handler = handlers[action];
+        if (!handler) {
+          throw new Error(`Unsupported Logseq action: ${action}`);
+        }
+        return handler(logseqApi, args);
+      }
+
+      try {
+        // The Logseq API is injected by the app onto the host window at runtime.
+        const topWindow = window as { logseq?: LogseqEditorApi };
+        const preferredIframe = choosePreferredIframe(findPluginIframeCandidates());
+        const logseqApi = resolveLogseqApi(topWindow, preferredIframe);
 
         if (!logseqApi?.Editor) {
           throw new Error("No Logseq Editor API was available in the page or plugin iframe.");
         }
 
-        switch (action) {
-          case "getPage":
-            return await logseqApi.Editor.getPage(args.name);
-          case "getPageBlocksTree":
-            return await logseqApi.Editor.getPageBlocksTree(args.name);
-          case "deletePage":
-            return await logseqApi.Editor.deletePage(args.name);
-          case "createPage":
-            return await logseqApi.Editor.createPage(
-              args.name,
-              {},
-              { createFirstBlock: false, redirect: false },
-            );
-          case "appendBlockInPage":
-            return await logseqApi.Editor.appendBlockInPage(args.name, args.content);
-          case "deleteBlock":
-            return await logseqApi.Editor.removeBlock(args.uuid);
-          case "removeBlockProperty":
-            return await logseqApi.Editor.removeBlockProperty(args.uuid, args.key);
-          case "insertBlock":
-            return await logseqApi.Editor.insertBlock(args.parentUuid, args.content, args.options);
-          default:
-            throw new Error(`Unsupported Logseq action: ${action}`);
-        }
+        return await dispatchLogseqAction(logseqApi);
       } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : typeof error === "object" && error !== null
-              ? JSON.stringify(error)
-              : String(error);
-        throw new Error(`Logseq action '${action}' failed: ${message}`);
+        throw new Error(`Logseq action '${action}' failed: ${formatLogseqError(error)}`);
       }
     },
     { action, args },
-  );
+  )) as T;
+}
+
+function isUuidRecord(block: unknown): block is { uuid: unknown } {
+  return typeof block === "object" && block !== null && "uuid" in block;
+}
+
+function uuidOf(block: unknown): string | undefined {
+  if (!isUuidRecord(block)) {
+    return undefined;
+  }
+  if (typeof block.uuid === "string") {
+    return block.uuid;
+  }
+  return undefined;
+}
+
+async function insertChildBlock(
+  window: Page,
+  parentUuid: string,
+  child: ParsedBlock,
+  isFirst: boolean,
+): Promise<string | undefined> {
+  const childBlock = await invokeLogseq<unknown>(window, "insertBlock", {
+    parentUuid,
+    content: child.content,
+    options: isFirst
+      ? { sibling: false, properties: child.properties }
+      : { sibling: true, before: false, properties: child.properties },
+  });
+
+  const childUuid = uuidOf(childBlock);
+  if (childUuid && child.children.length > 0) {
+    await insertChildren(window, childUuid, child.children);
+  }
+  return childUuid;
 }
 
 async function insertChildren(
@@ -213,20 +313,10 @@ async function insertChildren(
   let isFirst = true;
 
   for (const child of children || []) {
-    const childBlock = await invokeLogseq<any>(window, "insertBlock", {
-      parentUuid: lastUuid,
-      content: child.content,
-      options: isFirst
-        ? { sibling: false, properties: child.properties || {} }
-        : { sibling: true, before: false, properties: child.properties || {} },
-    });
+    const childUuid = await insertChildBlock(window, lastUuid, child, isFirst);
 
-    if (childBlock?.uuid && child.children && child.children.length > 0) {
-      await insertChildren(window, childBlock.uuid, child.children);
-    }
-
-    if (childBlock?.uuid) {
-      lastUuid = childBlock.uuid;
+    if (childUuid) {
+      lastUuid = childUuid;
       isFirst = false;
     }
   }
@@ -234,6 +324,19 @@ async function insertChildren(
 
 function isTrashedPage(page: Record<string, unknown> | null | undefined) {
   return Boolean(page?.[":logseq.property/deleted-at"]);
+}
+
+async function clearRecycleBinProperties(window: Page, uuid: string): Promise<void> {
+  for (const key of ["deleted-at", "recycle/original-page"]) {
+    try {
+      await invokeLogseq(window, "removeBlockProperty", {
+        uuid,
+        key,
+      });
+    } catch {
+      // Best effort only.
+    }
+  }
 }
 
 async function restorePageIfNeeded(window: Page, pageName: string) {
@@ -245,16 +348,7 @@ async function restorePageIfNeeded(window: Page, pageName: string) {
     return page;
   }
 
-  for (const key of ["deleted-at", "recycle/original-page"]) {
-    try {
-      await invokeLogseq(window, "removeBlockProperty", {
-        uuid: page.uuid,
-        key,
-      });
-    } catch {
-      // Best effort only.
-    }
-  }
+  await clearRecycleBinProperties(window, page.uuid);
 
   await window.waitForTimeout(250);
   return await invokeLogseq<Record<string, unknown> | null>(window, "getPage", {
@@ -262,19 +356,74 @@ async function restorePageIfNeeded(window: Page, pageName: string) {
   });
 }
 
+async function deletePageBlocksReversed(
+  window: Page,
+  blocks: Array<{ uuid?: string }>,
+): Promise<void> {
+  for (const block of [...(blocks || [])].reverse()) {
+    if (block.uuid) {
+      await invokeLogseq(window, "deleteBlock", {
+        uuid: block.uuid,
+      });
+    }
+  }
+}
+
 async function clearPageBlocks(window: Page, pageName: string) {
   const blocks = await invokeLogseq<Array<{ uuid?: string }>>(window, "getPageBlocksTree", {
     name: pageName,
   });
+  await deletePageBlocksReversed(window, blocks);
+}
 
-  for (const block of [...(blocks || [])].reverse()) {
-    if (!block?.uuid) {
-      continue;
-    }
+async function fetchExistingPage(
+  window: Page,
+  pageName: string,
+): Promise<Record<string, unknown> | null> {
+  try {
+    return await restorePageIfNeeded(window, pageName);
+  } catch {
+    // Ignore missing pages.
+    return null;
+  }
+}
 
-    await invokeLogseq(window, "deleteBlock", {
-      uuid: block.uuid,
-    });
+async function prepareTemplatePage(window: Page, page: TemplatePage): Promise<void> {
+  const existing = await fetchExistingPage(window, page.name);
+
+  if (existing && isTrashedPage(existing)) {
+    throw new Error(
+      `Template page '${page.name}' exists in the recycle bin and could not be restored safely.`,
+    );
+  }
+
+  if (existing) {
+    await clearPageBlocks(window, page.name);
+  } else {
+    await invokeLogseq(window, "createPage", { name: page.name });
+  }
+}
+
+async function appendPageBlock(window: Page, pageName: string, block: ParsedBlock): Promise<void> {
+  const appended = await invokeLogseq<unknown>(window, "appendBlockInPage", {
+    name: pageName,
+    content: block.content,
+  });
+
+  const blockUuid = uuidOf(appended);
+  if (blockUuid && block.children.length > 0) {
+    await insertChildren(window, blockUuid, block.children);
+  }
+}
+
+async function seedPageTree(window: Page, page: TemplatePage): Promise<void> {
+  if (page.tree.content) {
+    await appendPageBlock(window, page.name, page.tree);
+    return;
+  }
+
+  for (const child of page.tree.children) {
+    await appendPageBlock(window, page.name, child);
   }
 }
 
@@ -286,48 +435,47 @@ async function seedPages(window: Page, pages: TemplatePage[]) {
   await waitForLogseqApiReady(window);
 
   for (const page of pages) {
-    let existing: Record<string, unknown> | null = null;
-
-    try {
-      existing = await restorePageIfNeeded(window, page.name);
-    } catch {
-      // Ignore missing pages.
-    }
-
-    if (existing && isTrashedPage(existing)) {
-      throw new Error(
-        `Template page '${page.name}' exists in the recycle bin and could not be restored safely.`,
-      );
-    }
-
-    if (existing) {
-      await clearPageBlocks(window, page.name);
-    } else {
-      await invokeLogseq(window, "createPage", { name: page.name });
-    }
-
-    if (page.tree.content) {
-      const rootBlock = await invokeLogseq<any>(window, "appendBlockInPage", {
-        name: page.name,
-        content: page.tree.content,
-      });
-
-      if (rootBlock?.uuid && page.tree.children && page.tree.children.length > 0) {
-        await insertChildren(window, rootBlock.uuid, page.tree.children);
-      }
-    } else if (page.tree.children && page.tree.children.length > 0) {
-      for (const child of page.tree.children) {
-        const childBlock = await invokeLogseq<any>(window, "appendBlockInPage", {
-          name: page.name,
-          content: child.content,
-        });
-
-        if (childBlock?.uuid && child.children && child.children.length > 0) {
-          await insertChildren(window, childBlock.uuid, child.children);
-        }
-      }
-    }
+    await prepareTemplatePage(window, page);
+    await seedPageTree(window, page);
   }
+}
+
+function resolveLaunchArgs(args: { graphDir?: string; openGraph?: boolean }): {
+  shouldOpenGraph: boolean;
+  launchArgs: string[];
+} {
+  const shouldOpenGraph = args.openGraph ?? true;
+  const launchArgs =
+    shouldOpenGraph && args.graphDir
+      ? [args.graphDir, "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer"]
+      : ["--no-sandbox", "--disable-gpu", "--disable-software-rasterizer"];
+  return { shouldOpenGraph, launchArgs };
+}
+
+function resolveAppDir(executablePath: string): string | undefined {
+  const isAppRun = path.basename(executablePath) === "AppRun";
+  return isAppRun ? path.dirname(executablePath) : undefined;
+}
+
+function buildLaunchEnv(
+  appDir: string | undefined,
+  homeDir: string,
+  xdgDir: string,
+): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    ...(appDir ? { APPDIR: appDir } : {}),
+    HOME: homeDir,
+    XDG_CONFIG_HOME: xdgDir,
+  };
+}
+
+async function openGraphWindow(window: Page, graphDir: string): Promise<void> {
+  await ensureGraphOpen(window, graphDir);
+  await window.waitForSelector("#app, .cp__header", {
+    state: "visible",
+    timeout: 45_000,
+  });
 }
 
 export async function seedGraphTemplateFromPages(args: {
@@ -345,23 +493,13 @@ export async function seedGraphTemplateFromPages(args: {
     return;
   }
 
-  const appDir =
-    path.basename(args.executablePath) === "AppRun" ? path.dirname(args.executablePath) : undefined;
-  const shouldOpenGraph = args.openGraph ?? true;
-  const launchArgs =
-    shouldOpenGraph && args.graphDir
-      ? [args.graphDir, "--no-sandbox", "--disable-gpu", "--disable-software-rasterizer"]
-      : ["--no-sandbox", "--disable-gpu", "--disable-software-rasterizer"];
+  const { shouldOpenGraph, launchArgs } = resolveLaunchArgs(args);
+  const appDir = resolveAppDir(args.executablePath);
 
   const app = await electron.launch({
     executablePath: args.executablePath,
     args: launchArgs,
-    env: {
-      ...process.env,
-      ...(appDir ? { APPDIR: appDir } : {}),
-      HOME: args.homeDir,
-      XDG_CONFIG_HOME: args.xdgDir,
-    },
+    env: buildLaunchEnv(appDir, args.homeDir, args.xdgDir),
   });
 
   try {
@@ -372,11 +510,7 @@ export async function seedGraphTemplateFromPages(args: {
     });
 
     if (shouldOpenGraph && args.graphDir) {
-      await ensureGraphOpen(window, args.graphDir);
-      await window.waitForSelector("#app, .cp__header", {
-        state: "visible",
-        timeout: 45_000,
-      });
+      await openGraphWindow(window, args.graphDir);
     }
 
     await seedPages(window, pages);

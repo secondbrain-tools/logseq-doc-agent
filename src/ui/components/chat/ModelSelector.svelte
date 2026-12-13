@@ -1,6 +1,7 @@
 <script lang="ts">
 import { onMount, onDestroy } from "svelte";
 import { clickHandler } from "../../util/actions";
+import { getSelectedModelName } from "./model-selector-logic";
 
 // Types
 export interface ModelItem {
@@ -43,27 +44,6 @@ let cleanupListeners = () => {};
 
 // Derived
 let selectedModelName = $derived(getSelectedModelName(value, providerId, groups));
-
-function getSelectedModelName(val: string, pid: string, grps: ProviderGroup[]): string {
-  for (const g of grps) {
-    // If providerId is known, check matching provider first
-    if (pid && g.providerId !== pid) continue;
-
-    const found = g.models.find((m) => m.id === val);
-    if (found) {
-      // Double check if we are just searching by ID (fallback) or if we matched provider
-      return found.name;
-    }
-  }
-  // Fallback search if providerId was empty but val exists (e.g. init)
-  if (!pid && val) {
-    for (const g of grps) {
-      const found = g.models.find((m) => m.id === val);
-      if (found) return found.name;
-    }
-  }
-  return val || "Select Model";
-}
 
 function toggleOpen(e: MouseEvent) {
   if (!disabled) {

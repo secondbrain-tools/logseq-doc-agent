@@ -1,5 +1,5 @@
 <script lang="ts">
-import { createEventDispatcher, onMount, onDestroy, untrack } from "svelte";
+import { onMount, onDestroy, untrack } from "svelte";
 import EvaluationPopover from "./EvaluationPopover.svelte";
 import EvaluationScore from "./EvaluationScore.svelte";
 import type { BlockEvaluation } from "../../../domain/evaluation/entity";
@@ -29,7 +29,6 @@ let buttonRef = $state<HTMLElement>();
 let popoverRef = $state<HTMLElement>();
 let popoverStyle = $state("");
 
-const dispatch = createEventDispatcher();
 let cleanupListeners = () => {};
 
 // --- Positioning Logic ---
@@ -107,7 +106,6 @@ function handleGlobalInteraction(event: Event) {
   if (target.closest(".lda-feedback-rating") && target.contains(buttonRef as Node)) return;
 
   showPopover = false;
-  dispatch("toggle", { show: false });
 }
 
 function openInSidebar() {
@@ -122,7 +120,6 @@ function handleClick(event: MouseEvent) {
     return;
   }
   showPopover = !showPopover;
-  dispatch("toggle", { show: showPopover });
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -135,7 +132,6 @@ function handleKeydown(event: KeyboardEvent) {
 function handlePopoverKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
     showPopover = false;
-    dispatch("toggle", { show: false });
   }
 }
 
@@ -148,7 +144,6 @@ onMount(() => {
   const keyHandler = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       showPopover = false;
-      dispatch("toggle", { show: false });
     }
   };
 
@@ -198,7 +193,6 @@ onDestroy(() => {
         }}
         {blockId}
         {blockText}
-        {showPopover}
         on:close={() => {
           showPopover = false;
         }}

@@ -9,12 +9,13 @@ import {
   MergeTreeService,
   type MergeTreeItem,
 } from "../../../application/services/merge-tree.service";
-import {
-  filterProperties,
-  LDA_MERGE_PROPERTY,
-  LDA_MERGE_PROPERTY_CAMEL,
-} from "../../../domain/logseq/properties";
 import type { MergeEntity } from "../../../domain/merge/entity";
+import { acceptAllOnPage, revertAllOnPage } from "./page-merge-actions";
+import { processMergeTree } from "./merge-tree-process";
+import {
+  getMergeFilterPatterns,
+  type MergeAcceptDetail,
+} from "./merge-accept";
 
 let {
   mergeState,
@@ -87,58 +88,10 @@ async function refreshInjection() {
   Services.instance.injectMergesUseCase.execute();
 }
 
-// ... handleAcceptAll / handleRevertAll unchanged ...
-
-function collectMergeBlocks(blocks: any[]): string[] {
-  const uuids: string[] = [];
-  for (const block of blocks) {
-    if (
-      block.properties?.[LDA_MERGE_PROPERTY_CAMEL] ||
-      block.content?.includes(`${LDA_MERGE_PROPERTY}::`)
-    ) {
-      uuids.push(block.uuid);
-    }
-    if (block.children) {
-      uuids.push(...collectMergeBlocks(block.children));
-    }
-  }
-  return uuids;
-}
-
-async function handleAcceptAll(
-  event?: CustomEvent<{
-    content?: string;
-    treeEdits?: Record<string, string>;
-  }>,
-) {
-  if (showDiffModal) {
-    showDiffModal = false;
-  }
+async function handleAcceptAll(event?: CustomEvent<MergeAcceptDetail>) {
+  showDiffModal = false;
   try {
-    // Check for Tree Edits first (Batch Mode from Modal)
-    if (event && event.detail && event.detail.treeEdits) {
-      const settings = (logseq.settings as any) || {};
-      const patternsRaw = (settings["mergeFilterPatterns"] as string) || "logseq-doc-agent.*";
-      const patterns = patternsRaw.split("\n").filter((s) => s.trim().length > 0);
-
-      const edits = event.detail.treeEdits;
-      await mergeActionService.acceptBatchMerge(edits, patterns);
-      await refreshInjection();
-      return;
-    }
-
-    const currentPage = await logseq.Editor.getCurrentPage();
-    if (!currentPage) return;
-
-    const blocks = await logseq.Editor.getPageBlocksTree(currentPage.uuid);
-
-    const mergeUuids = collectMergeBlocks(blocks);
-
-    for (const uuid of mergeUuids) {
-      await mergeActionService.quickAccept(uuid);
-    }
-
-    await logseq.UI.showMsg(`Accepted ${mergeUuids.length} merge blocks`, "success");
+    await acceptAllOnPage(mergeActionService, event?.detail);
     // Don't close immediately, let the refresh handle state (count -> 0 -> unmount)
     await refreshInjection();
   } catch (e) {
@@ -148,20 +101,9 @@ async function handleAcceptAll(
 }
 
 async function handleRevertAll() {
-  if (showDiffModal) {
-    showDiffModal = false;
-  }
+  showDiffModal = false;
   try {
-    const currentPage = await logseq.Editor.getCurrentPage();
-    if (!currentPage) return;
-
-    const blocks = await logseq.Editor.getPageBlocksTree(currentPage.uuid);
-
-    const mergeUuids = collectMergeBlocks(blocks);
-
-    await mergeActionService.revertMerge(mergeUuids);
-
-    await logseq.UI.showMsg(`Reverted ${mergeUuids.length} merge blocks`, "success");
+    await revertAllOnPage(mergeActionService);
     await refreshInjection();
   } catch (e) {
     console.error("[PageMergeToolbar] Failed to revert all:", e);
@@ -174,45 +116,9 @@ async function handleMergeAll() {
     const currentPage = await logseq.Editor.getCurrentPage();
     if (!currentPage) return;
 
-    // Fetch settings for patterns
-    const settings = (logseq.settings as any) || {};
-    const patternsRaw = (settings["mergeFilterPatterns"] as string) || "logseq-doc-agent.*";
-    const patterns = patternsRaw.split("\n").filter((s) => s.trim().length > 0);
-
-    // 1. Fetch Tree for Page
+    // Fetch Tree for Page and process it for display (filtering)
     const tree = await mergeTreeService.getPageMergeTree(currentPage.uuid);
-
-    // 2. Process Tree for Display (Filtering)
-    const processedTree: MergeTreeItem[] = [];
-
-    for (const item of tree) {
-      // Filter current content
-      const [cleanContent, header] = filterProperties(item.content, patterns);
-
-      // Clone mergeData to avoid mutating the original tree
-      const mergeData = item.mergeData ? { ...item.mergeData } : undefined;
-
-      if (mergeData) {
-        // Update currentContent reference for UI
-        if (mergeData.type === "delete") {
-          mergeData.currentContent = "";
-        } else {
-          mergeData.currentContent = cleanContent;
-        }
-
-        // Filter base content (original content before LLM changes)
-        if (mergeData.base) {
-          const [cleanBase, _] = filterProperties(mergeData.base, patterns);
-          mergeData.base = cleanBase;
-        }
-      }
-
-      processedTree.push({
-        ...item,
-        content: cleanContent,
-        mergeData,
-      });
-    }
+    const processedTree = processMergeTree(tree, getMergeFilterPatterns());
 
     // Filter to show only items with pending merges
     mergeTree = processedTree.filter((item) => !!item.mergeData);

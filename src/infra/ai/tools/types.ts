@@ -19,11 +19,6 @@ export interface LogseqPage {
 
 export type LogseqSelection = LogseqBlock | LogseqPage;
 
-export interface OutlineAnnotation {
-  block: LogseqBlock;
-  tag?: "chapter" | "section";
-}
-
 export function isLogseqBlockEntity(entity: any): entity is LogseqBlock {
   // Basic check: blocks usually have a uuid or id, but pages do too.
   // As per user snippet logic:

@@ -17,6 +17,7 @@
     "validate:quick": "tsx scripts/validate.ts --quick",
     "validate:audit": "tsx scripts/validate.ts --with-audit",
     "spell": "cspell --no-progress \"**\"",
+    "fallow": "fallow",
     "deadcode": "ts-prune",
     "circulardeps": "madge --circular --extensions ts,svelte src/",
     "coverage": "vitest run --coverage --exclude \"tests/architecture/**\"",
@@ -51,13 +52,13 @@
     "@testing-library/svelte": "^5.4.2",
     "@tsconfig/svelte": "^5.0.9",
     "@types/node": "^22.20.8",
-    "@types/textarea-caret": "^3.0.4",
     "@vitest/coverage-v8": "^5.1.2",
     "@vitest/ui": "^5.1.2",
     "archunit": "^2.5.5",
     "concurrently": "^10.1.0",
     "cspell": "^10.7.0",
     "extract-zip": "^2.0.1",
+    "fallow": "^3.57.0",
     "http-server": "^14.1.1",
     "jsdom": "^31.3.0",
     "madge": "^8.0.0",
@@ -80,11 +81,8 @@
     "main": "dist/index.html"
   },
   "dependencies": {
-    "@ai-sdk/amazon-bedrock": "^5.0.161",
     "@ai-sdk/anthropic": "^4.0.120",
-    "@ai-sdk/azure": "^4.0.142",
     "@ai-sdk/google": "^4.0.139",
-    "@ai-sdk/google-vertex": "^5.0.161",
     "@ai-sdk/mistral": "^4.0.99",
     "@ai-sdk/openai": "^4.0.134",
     "@ai-sdk/openai-compatible": "^3.0.105",
@@ -93,7 +91,7 @@
     "diff": "^9.0.0",
     "electron-playwright-mcp": "^1.0.1",
     "marked": "^18.4.1",
-    "textarea-caret": "^3.1.0"
+    "zod": "^4.6.7"
   },
   "overrides": {
     "dompurify": "3.5.1",

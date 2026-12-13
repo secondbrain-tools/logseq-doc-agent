@@ -12,6 +12,7 @@ dist-ssr
 reports
 *.local
 coverage
+/.fallow/cache.bin
 
 # OpenSpec documentation output and Python helper caches
 /build/

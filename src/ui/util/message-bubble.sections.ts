@@ -35,7 +35,7 @@ type SectionNode = {
   titleCounts: Map<string, number>;
 };
 
-export function normalizeListIndent(text: string): string {
+function normalizeListIndent(text: string): string {
   return text.replace(/\t/g, "  ");
 }
 
@@ -48,7 +48,7 @@ export function renderMarkdownHtml(text: string): string {
   }
 }
 
-export function renderInlineMarkdownHtml(text: string): string {
+function renderInlineMarkdownHtml(text: string): string {
   try {
     return marked.parseInline(normalizeListIndent(text)) as string;
   } catch (error) {

@@ -31,7 +31,7 @@ const GRAPH_OPEN_SELECTORS = [
   "text=Ordner auswählen",
 ];
 
-export const DEFAULT_LOGSEQ_LAUNCH_ARGS = [
+const DEFAULT_LOGSEQ_LAUNCH_ARGS = [
   "--no-sandbox",
   "--disable-gpu",
   "--disable-software-rasterizer",

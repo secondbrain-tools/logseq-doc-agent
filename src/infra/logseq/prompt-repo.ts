@@ -8,6 +8,29 @@ import {
   LOGSEQ_PROPERTY_REGEX,
 } from "../../domain/logseq/properties";
 
+/** Minimal property bag shape on prompt blocks */
+type PromptProperties = Record<string, string | undefined>;
+
+/** Minimal shape of a prompt child block (recursive subtree) */
+interface PromptChildLike {
+  content?: string;
+  children?: PromptChildLike[];
+}
+
+/** Minimal shape of a prompt block fetched with children */
+interface PromptBlockLike {
+  uuid?: string;
+  id?: string | number;
+  content?: string;
+  properties?: PromptProperties;
+  children?: unknown[];
+}
+
+/** Minimal shape of a simple-query result row for prompts */
+interface PromptQueryResult extends PromptBlockLike {
+  page?: { name?: string; "original-name"?: string };
+}
+
 export class LogseqPromptRepository implements PromptRepository {
   constructor(private logseqApi: LogseqApi) {}
 
@@ -28,83 +51,111 @@ export class LogseqPromptRepository implements PromptRepository {
   async getChatPrompts(): Promise<ChatPrompt[]> {
     const blocks = await this.logseqApi.q(`(property ${LDA_PROMPT_NAME_PROPERTY})`);
 
-    if (!blocks || !Array.isArray(blocks)) {
+    if (!Array.isArray(blocks)) {
       return [];
     }
 
     const prompts: ChatPrompt[] = [];
 
     for (const block of blocks) {
-      try {
-        const uuid = block.uuid || block.id;
-        if (!uuid) continue;
-
-        const fullBlock = (await this.logseqApi.getBlock(uuid, { includeChildren: true })) || block;
-
-        let name = "";
-        if (fullBlock.properties) {
-          name =
-            fullBlock.properties[LDA_PROMPT_NAME_PROPERTY] ||
-            fullBlock.properties[LDA_PROMPT_NAME_PROPERTY_CAMEL];
-        }
-        if (!name && fullBlock.content) {
-          name =
-            this.extractPropertyFromContent(fullBlock.content, LDA_PROMPT_NAME_PROPERTY) ||
-            this.extractPropertyFromContent(fullBlock.content, LDA_PROMPT_NAME_PROPERTY_CAMEL) ||
-            "";
-        }
-
-        if (!name) continue;
-
-        const content = await this.extractPrompt(fullBlock);
-        const page = block.page || {};
-        const pageName = page.name || page["original-name"] || "";
-
-        prompts.push({
-          id: uuid,
-          name,
-          content,
-          pageName,
-          isBase: name === "system",
-        });
-      } catch (e) {
-        console.error("[LogseqPromptRepository] Error parsing prompt block", block, e);
+      const prompt = await this.tryBuildChatPrompt(block);
+      if (prompt) {
+        prompts.push(prompt);
       }
     }
 
     return prompts;
   }
 
-  private async extractPrompt(block: any): Promise<string> {
-    let prompt = this.filterPropertyLines(block.content || "");
+  /**
+   * Build one chat prompt, logging and skipping blocks that fail to parse
+   */
+  private async tryBuildChatPrompt(block: PromptQueryResult): Promise<ChatPrompt | null> {
+    try {
+      // block.id is the numeric fallback; ChatPrompt.id carries the string uuid contract
+      const uuid = (block.uuid || block.id) as string;
+      if (!uuid) return null;
 
-    if (block.children && Array.isArray(block.children)) {
-      const childTexts = await this.collectChildrenText(block.children);
-      if (childTexts) {
-        if (prompt.trim().length > 0) {
-          prompt += "\n\n";
-        }
-        prompt += childTexts;
-      }
+      return await this.buildChatPrompt(block, uuid);
+    } catch (e) {
+      console.error("[LogseqPromptRepository] Error parsing prompt block", block, e);
+      return null;
     }
+  }
 
-    return prompt;
+  /**
+   * Fetch the full block and assemble the ChatPrompt; null when it has no prompt name
+   */
+  private async buildChatPrompt(
+    block: PromptQueryResult,
+    uuid: string,
+  ): Promise<ChatPrompt | null> {
+    const fullBlock = (await this.logseqApi.getBlock(uuid, { includeChildren: true })) || block;
+
+    const name = this.resolvePromptName(fullBlock);
+    if (!name) return null;
+
+    const content = await this.extractPrompt(fullBlock);
+    const pageName = this.chatPromptPageName(block);
+
+    return {
+      id: uuid,
+      name,
+      content,
+      pageName,
+      isBase: name === "system",
+    };
+  }
+
+  /**
+   * Resolve the prompt name from properties, falling back to embedded content properties
+   */
+  private resolvePromptName(block: PromptBlockLike): string {
+    return this.promptNameFromProperties(block) || this.promptNameFromContent(block);
+  }
+
+  private promptNameFromProperties(block: PromptBlockLike): string {
+    const properties = block.properties || {};
+    return properties[LDA_PROMPT_NAME_PROPERTY] || properties[LDA_PROMPT_NAME_PROPERTY_CAMEL] || "";
+  }
+
+  private promptNameFromContent(block: PromptBlockLike): string {
+    if (!block.content) return "";
+    return (
+      this.extractPropertyFromContent(block.content, LDA_PROMPT_NAME_PROPERTY) ||
+      this.extractPropertyFromContent(block.content, LDA_PROMPT_NAME_PROPERTY_CAMEL) ||
+      ""
+    );
+  }
+
+  /**
+   * Resolve the page name of the queried prompt block
+   */
+  private chatPromptPageName(block: PromptQueryResult): string {
+    const page = block.page || {};
+    return page.name || page["original-name"] || "";
+  }
+
+  private async extractPrompt(block: PromptBlockLike): Promise<string> {
+    const base = this.filterPropertyLines(block.content || "");
+    const childTexts = block.children ? await this.collectChildrenText(block.children) : "";
+    return this.joinPromptText(base, childTexts);
+  }
+
+  /**
+   * Join base text and child text, separating them with a blank line when the base has content
+   */
+  private joinPromptText(base: string, childTexts: string): string {
+    if (!childTexts) return base;
+    return base.trim().length > 0 ? `${base}\n\n${childTexts}` : childTexts;
   }
 
   private async collectChildrenText(children: any[], depth = 0): Promise<string> {
     const lines: string[] = [];
     const indent = "  ".repeat(depth);
     for (const child of children) {
-      const raw = this.filterPropertyLines(child.content || "");
-      if (raw) {
-        const contentLines = raw.split("\n");
-        const first = contentLines[0].replace(/^\s*-\s*/, "").trimStart();
-        lines.push(`${indent}- ${first}`);
-        for (let i = 1; i < contentLines.length; i++) {
-          lines.push(`${indent}  ${contentLines[i]}`);
-        }
-      }
-      if (child.children && Array.isArray(child.children)) {
+      lines.push(...this.childContentLines(child, indent));
+      if (child.children) {
         const nested = await this.collectChildrenText(child.children, depth + 1);
         if (nested) lines.push(nested);
       }
@@ -112,22 +163,42 @@ export class LogseqPromptRepository implements PromptRepository {
     return lines.join("\n");
   }
 
+  /**
+   * Format one child block as indented list lines; empty when it has no content
+   */
+  private childContentLines(child: PromptChildLike, indent: string): string[] {
+    const raw = this.filterPropertyLines(child.content || "");
+    if (!raw) return [];
+
+    const contentLines = raw.split("\n");
+    const first = contentLines[0].replace(/^\s*-\s*/, "").trimStart();
+    const lines = [`${indent}- ${first}`];
+    for (let i = 1; i < contentLines.length; i++) {
+      lines.push(`${indent}  ${contentLines[i]}`);
+    }
+    return lines;
+  }
+
   private filterPropertyLines(content: string): string {
     if (!content) return "";
-    const lines = content.split("\n");
-    const filtered = lines.filter((line) => {
-      const trimmed = line.trim();
-      if (/^#+\s/.test(trimmed)) return false;
-      const propMatch = trimmed.match(LOGSEQ_PROPERTY_REGEX);
-      if (propMatch) {
-        const key = propMatch[1].trim();
-        if (key.startsWith("logseq-doc-agent.") || key.startsWith("logseqDocAgent.")) {
-          return false;
-        }
-      }
-      return true;
-    });
-    return filtered.join("\n");
+    return content
+      .split("\n")
+      .filter((line) => this.shouldKeepPromptLine(line))
+      .join("\n");
+  }
+
+  /**
+   * Keep a content line unless it is a heading or an LDA operational property
+   */
+  private shouldKeepPromptLine(line: string): boolean {
+    const trimmed = line.trim();
+    if (/^#+\s/.test(trimmed)) return false;
+    const propMatch = trimmed.match(LOGSEQ_PROPERTY_REGEX);
+    if (propMatch) {
+      const key = propMatch[1].trim();
+      return !key.startsWith("logseq-doc-agent.") && !key.startsWith("logseqDocAgent.");
+    }
+    return true;
   }
 
   private extractPropertyFromContent(content: string, propertyName: string): string | null {

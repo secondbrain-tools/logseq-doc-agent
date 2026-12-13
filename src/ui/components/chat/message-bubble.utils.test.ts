@@ -80,6 +80,115 @@ describe("Message Bubble Utils", () => {
       };
       expect(getToolSummary(part)).toBe(`"${"A".repeat(50)}…"`);
     });
+
+    it("should return empty for addBlock without content", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "addBlock",
+        toolArgs: {},
+      };
+      expect(getToolSummary(part)).toBe("");
+    });
+
+    it("should return summary for updateBlock", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "updateBlock",
+        toolArgs: { content: "updated text" },
+      };
+      expect(getToolSummary(part)).toBe('"updated text"');
+    });
+
+    it("should return summary for moveBlock with quoted result", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "moveBlock",
+        toolArgs: { id: "42" },
+      };
+      const result: MessagePart = {
+        type: "tool_result",
+        toolCallId: "1",
+        toolResult: '"moved block"',
+      };
+      expect(getToolSummary(part, result)).toBe('"moved block"');
+    });
+
+    it("should fallback to id for moveBlock when result has no quote", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "moveBlock",
+        toolArgs: { id: "42" },
+      };
+      const result: MessagePart = { type: "tool_result", toolCallId: "1", toolResult: "ok" };
+      expect(getToolSummary(part, result)).toBe("#42");
+    });
+
+    it("should parse JSON getBlock result and use its content", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "getBlock",
+        toolArgs: { id: "7" },
+      };
+      const result: MessagePart = {
+        type: "tool_result",
+        toolCallId: "1",
+        toolResult: JSON.stringify({ content: "parsed content" }),
+      };
+      expect(getToolSummary(part, result)).toBe('"parsed content"');
+    });
+
+    it("should use raw string getBlock result when it is not JSON", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "getBlock",
+        toolArgs: { id: "7" },
+      };
+      const result: MessagePart = {
+        type: "tool_result",
+        toolCallId: "1",
+        toolResult: "plain block text",
+      };
+      expect(getToolSummary(part, result)).toBe('"plain block text"');
+    });
+
+    it("should quote JSON-looking getBlock result as-is when it has no content", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "getBlock",
+        toolArgs: { id: "7" },
+      };
+      const raw = JSON.stringify({ id: "7" });
+      const result: MessagePart = { type: "tool_result", toolCallId: "1", toolResult: raw };
+      expect(getToolSummary(part, result)).toBe(`"${raw}"`);
+    });
+
+
+    it("should return current page for getLogseqDocument", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "getLogseqDocument",
+        toolArgs: {},
+      };
+      expect(getToolSummary(part)).toBe("current page");
+    });
+
+    it("should return empty for unknown tool names", () => {
+      const part: MessagePart = {
+        type: "tool_call",
+        toolCallId: "1",
+        toolName: "unknownTool",
+        toolArgs: {},
+      };
+      expect(getToolSummary(part)).toBe("");
+    });
   });
 
   describe("buildDisplayItems", () => {

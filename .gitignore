@@ -13,6 +13,11 @@ reports
 *.local
 coverage
 
+# OpenSpec documentation output and Python helper caches
+/build/
+__pycache__/
+*.py[cod]
+
 ## playwrite (e2e and mcp)
 logseq-environments
 blob-report

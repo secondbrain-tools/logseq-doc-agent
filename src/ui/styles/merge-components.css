@@ -147,7 +147,8 @@
 }
 
 /* Default: Show Diff Icon, Hide others */
-.lda-reveal-children .block-children
+.lda-reveal-children
+  .block-children
   .feedback-rating-container
   .lda-merge-indicator
   .lda-merge-diff,

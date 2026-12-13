@@ -13,6 +13,7 @@ You should create a changeset for **every pull request** or **significant change
 ## How to create a Changeset?
 
 1. Run the following command in your terminal:
+
    ```bash
    npx changeset
    ```
@@ -31,9 +32,11 @@ The project is configured with a local script and a GitHub Action:
 
 1.  **Develop**: Run `npx changeset` and commit the fragments.
 2.  **Release**: When you are ready to publish, run:
+
     ```bash
     npm run release
     ```
+
     This script will:
     - Update `package.json` and `CHANGELOG.md` (via `changeset version`).
     - Commit the changes.

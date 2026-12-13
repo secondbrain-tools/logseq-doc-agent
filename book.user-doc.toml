@@ -1,0 +1,15 @@
+[book]
+title = "Logseq Doc Agent user guide"
+language = "en"
+src = "user-doc"
+
+[build]
+build-dir = "build/books/user-doc"
+create-missing = false
+
+[output.html]
+additional-js = ["scripts/md-book-builder/.cache/scripts/mermaid/native-mdbook-mermaid-0.17.1-sha256-a6bff9c2d0c2610ca6b5695f-bc19286a2fb799dc00a3a5c69e71bee796e4e76a481581360af357c8e490e609/mermaid.min.js", "scripts/md-book-builder/.cache/scripts/mermaid/native-mdbook-mermaid-0.17.1-sha256-a6bff9c2d0c2610ca6b5695f-bc19286a2fb799dc00a3a5c69e71bee796e4e76a481581360af357c8e490e609/mermaid-init.js"]
+
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"

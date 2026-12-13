@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.4.16/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
   "formatter": {
     "enabled": true,
     "formatWithErrors": true,
@@ -9,6 +9,11 @@
   },
   "linter": {
     "enabled": false
+  },
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
   },
   "files": {
     "includes": [
@@ -21,6 +26,7 @@
       "**/*.js",
       "!dist/**",
       "!logseq-environments/**",
+      "!tests/graph-template/**",
       "!tests/styles/style.css",
       "!tests/logseq-sim-lib.js",
       "!tests/logseq-mock-api.js"
@@ -28,6 +34,14 @@
     "ignoreUnknown": true,
     "maxSize": 2097152
   },
+  "overrides": [
+    {
+      "includes": [".changeset/*.md", "!.changeset/README.md"],
+      "formatter": {
+        "enabled": false
+      }
+    }
+  ],
   "assist": {
     "actions": {
       "source": {

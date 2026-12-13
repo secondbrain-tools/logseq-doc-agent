@@ -1,6 +1,6 @@
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createGoogle } from "@ai-sdk/google";
 import { createMistral } from "@ai-sdk/mistral";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { wrapLanguageModel, extractReasoningMiddleware, type LanguageModel } from "ai";
@@ -44,7 +44,7 @@ export class ModelFactory {
       });
       model = anthropic(modelId);
     } else if (providerId === "google") {
-      const google = createGoogleGenerativeAI({
+      const google = createGoogle({
         apiKey: apiKey,
       });
       model = google(modelId);

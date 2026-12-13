@@ -1,0 +1,316 @@
+name: openspec-ddd
+version: 6
+description: Domain-centered delivery with shared language, ports, adapters, executable boundaries, and separate publication
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Outcome, scope, acceptance, and owning contexts
+    template: proposal.md
+    instruction: |
+      Read project instructions, openspec/README.md, the selected schema's
+      templates/architecture-policy.md, and relevant baseline definitions, glossary,
+      contracts and decisions. Use established terms; mark proposed or unresolved meaning.
+      Describe one useful outcome, acceptance examples, non-goals, and material risks.
+      Identify owning contexts and exact new/modified capability paths relative to
+      openspec/specs/. Delivery packages and technical folders are not business owners.
+      Reuse accepted boundaries; a new project needs a minimal implementation map and
+      executable boundary checks as foundation work, not a complete speculative model.
+      Resolve conflicts between a roadmap's implementation suggestions and the adopted
+      architecture before dependent work. Name unresolved choices and what they block.
+      Keep planning inside this change. All openspec/specs/** content, maintained models,
+      ADR records, and the catalog remain read-only through planning and Apply.
+      With no changed obligations, explain why and use skip_specs: true only if supported
+      by the installed CLI; create no dummy deltas. The model and ADR assessments still
+      record reasoned reuse/no-change. Remove the flag when obligations change.
+
+      arc42: identify affected system-wide views; do not require a handbook rewrite.
+
+      User-doc: identify affected readers and tasks for the actual product. Readers may
+      include administrators, operators, integrators or developers; installation/setup
+      belong when relevant. Use the selected root, default user-doc/. User pages are not spec owners.
+
+    requires: []
+  - id: impact
+    generates: impact.md
+    description: Owners, affected boundaries, and consumer dispositions
+    template: impact.md
+    instruction: |
+      Read proposal, prerequisite contracts, models, implementation maps, and decisions.
+      Use the optional catalog or a small manual map. Contract consumption, runtime
+      calls, source dependencies, and task order are different relationships.
+      For each affected use case identify its owning core, driving entry point,
+      application boundary, required external capabilities, port owners, and adapters.
+      Record create/change/reuse/remove or unresolved, with exact contract references.
+      Existing files are not proof of a complete boundary; inspect claimed reuse.
+      A port may be a function, protocol, interface, or module API. Features can own
+      inbound contracts; do not duplicate them in separate specs for folder symmetry.
+      Review direct/transitive consumers, external callers, and system composition.
+      Disposition each as contract delta, implementation/docs only, unchanged with
+      reason, or unresolved. Match contract-delta owners to actual delta paths in both
+      directions; one file satisfying a glob does not prove coverage.
+      Inventory affected concepts/process names, definitions, glossary references, code,
+      tests, current docs, translations/aliases, views, ADRs, supporting information and
+      companion contracts, including configuration/API references. Identify exact
+      files/sections and consumers of renamed keys or changed meanings, not just links.
+      Review affected documentation as whole units and navigation under
+      templates/documentation-policy.md; identify split/consolidate/reuse needs.
+      Keep definitions, publication mappings, and rationale in their owning artifacts.
+      New owners stay change-local until explicit integration.
+
+      arc42: identify affected handbook pages, diagrams, navigation and ADR-index entries.
+      Keep contract ownership and concrete implementation maps at their responsible scopes.
+
+      User-doc: assess affected reader needs, prerequisites and whole pages/navigation,
+      not only added sections. Map create/update/remove/rename/split/consolidate/reuse
+      with reasons; explain no-impact briefly. Identify mixed scope, stale overlaps and
+      unknown labels/defaults/behavior without inventing them.
+
+    requires: [proposal]
+  - id: domain-model
+    generates: domain-model-changes.md
+    description: Assess and describe changes to owned domain meaning
+    template: domain-model-changes.md
+    instruction: |
+      Read impact, existing models, contracts, and the evidence behind them. Record
+      Change required, Reuse existing, or Not affected for each relevant scope, with
+      sources and reasons. Missing evidence is unknown, not proof of no model.
+      Assess language additions, renames, meaning changes and deprecations, including
+      process scope, start and completion. Distinguish evidence from proposed agreement.
+      For changed meaning explain concepts, identity, relationships, values/unknowns,
+      invariants, and lifecycle where applicable. Distinguish valid historical states
+      from permitted new operations, and domain concepts from storage/protocol types.
+      Keep conceptual definitions here or in one linked model draft. Process behavior
+      belongs to its owning feature/use-case spec; reference it, do not copy it. Glossaries
+      index those owners, not redefine them. Do not invent concepts or process types.
+      Follow glossary.md for context grouping and alphabetical ordering;
+      one logical index may span linked files without duplicated entries.
+      Normative obligations and scenarios stay in the owning spec deltas. Reconcile
+      impact/specs when meaning changes an obligation, including removing skip_specs.
+      Map model/language definitions and glossary updates from reviewed sources and their
+      revision/basis to proposed drafts and maintained destinations. Sources/targets are
+      project-relative; drafts are change-relative.
+      Record compatibility concerns and unresolved questions with blocked work.
+      Prepare coherent model publication inputs, not edits to maintained models.
+      Semantic review must establish understandable meaning, not merely headings.
+    requires: [impact]
+  - id: specs
+    generates: "specs/**/spec.md"
+    description: Requirement deltas at their exact owning capability paths
+    template: spec.md
+    instruction: |
+      Read impact and the assessed model together with full baseline requirements.
+      Write one delta per changed owner at specs/<exact-capability-path>/spec.md.
+      Use agreed or explicitly proposed terms. Define named process scope, triggers and
+      completion in its owning feature contract; distinguish initiation from completion.
+      Domain owners hold business invariants; features hold use-case outcomes; ports
+      hold boundary guarantees; adapters hold meaningful protocol/mapping obligations.
+      Give each normative rule one authoritative home; reference it elsewhere. Do not
+      maintain parallel current requirements in supporting information. Preserve unique
+      obligations when proposing consolidation. Separate independently evolving rules,
+      not every clause. Identify boundaries without creating specs for folder symmetry.
+      For changed ports specify input/result meaning, rejection/failure behavior,
+      consistency, retries/idempotency, and representation limits where relevant.
+      Keep technical mechanisms out of the core contract. Do not weaken a guarantee
+      to suit an adapter; resolve the mismatch explicitly. Include representative
+      success/rejection/failure cases without turning every scenario into an E2E test.
+      Use native ADDED, MODIFIED, REMOVED, and RENAMED Requirements sections as needed.
+      Added/modified requirements need exact headings, SHALL/MUST, and at least one
+      #### Scenario with WHEN/THEN. Each scenario gives concrete conditions/action and
+      an observable distinction, not "the implementation satisfies the requirement."
+      MODIFIED carries the full rule and all retained scenarios. REMOVED gives
+      Reason/Migration; RENAMED gives FROM/TO. Optional IDs
+      do not replace exact-name matching. Add Purpose for new capabilities only;
+      metadata/companion edits are separate publication, not requirement deltas.
+      With supported skip_specs: true create no delta file. Otherwise validate the
+      deltas with the installed CLI. Keep openspec/specs/** unchanged during Apply.
+      At authorized sync, these ownership rules also constrain merged requirements;
+      native requirement sync does not publish models, views, ADRs, or the catalog.
+
+      User-doc: change a normative documentation obligation only when the obligation
+      itself changes. Explanatory page edits belong in impact/design/tasks, not dummy
+      specs or repeated style requirements. Existing documentation obligations still apply.
+
+    requires: [impact, domain-model]
+  - id: design
+    generates: design.md
+    description: Concrete hexagonal realization, delivery slices, and checks
+    template: design.md
+    instruction: |
+      Read baseline plus deltas, impact, model assessment, and existing decisions.
+      Enforce the selected architecture policy using language/framework-native
+      modules, packages, functions, or interfaces; no prescribed source-folder names.
+      For each affected use case map exact proposed/existing paths and symbols for:
+      owning core, driving adapter, application entry point, domain rules, outbound
+      ports, driven adapters, and composition bindings. Reference adequate existing
+      mappings rather than copy them. Use recognizable process names in symbols/tests;
+      document boundary translations and compatibility aliases, not every identifier.
+      For no outbound dependency, say why none is needed.
+      Show source dependency direction separately from runtime calls. Include type-only
+      imports, re-exports, generated dependencies, framework conventions, and any
+      cross-context translation. Core code depends on owned contracts, not concrete
+      adapters; only composition selects implementations. No hidden global/service
+      locator bypass. Resolve unowned boundaries or unapproved violations before work.
+      Explain consistency/transaction ownership, failure handling, compatibility,
+      migration, and rollback where material. Use one design and useful vertical
+      slices. Link significant rationale to the ADR assessment/records; avoid duplication.
+      Map affected views, supporting sections and companion contracts to inspected
+      source/basis, action, draft/section, exact maintained target and checks. Include
+      configuration/API references; cross-reference model/ADR mappings instead of
+      duplicating them. Reuse this implementation map as publication input when sufficient.
+      Planning stays change-local. Apply updates mapped descriptive docs outside
+      openspec/specs/**; protected views/models/ADRs remain drafts for integration.
+      Reuse project documentation settings and existing maps for audience, scope,
+      editable/published units and checks. Separate deterministic gates, configurable
+      review signals and procedure review; do not prescribe a universal page quota.
+      Plan domain/application tests without framework or real infrastructure, real
+      adapter contract/integration checks, a composition smoke check, and executable
+      dependency rules. Select levels by affected risk; document genuine non-applicability.
+      Architecture checks must detect a deliberately forbidden dependency; cover aliases,
+      re-exports, type/compile dependencies and generated paths where the stack uses them.
+      On foundation work record runnable local/CI commands, scope, exclusions and their
+      reasons. A passing empty scan is not success. Results belong in verification.md.
+
+      arc42: use the existing view mapping for affected openspec/system-architecture/
+      sources and checks. Show system-wide dependencies while linking owned port/adapter
+      realization; do not maintain a second map. Apply delivers outside-tree descriptive
+      pages. Protected local views and links to unpublished records stay in the handoff.
+
+      User-doc: reuse the project documentation profile and base documentation-policy.md.
+      Map audience/reader need, inspected basis, action, maintained page/assets/navigation
+      and checks in one User documentation plan. No mandatory folders or task-per-file
+      rule; coherent learning paths may include installation/setup/use. Templates are
+      content types, not permanent catch-all pages. Plan whole-unit review, selected gates,
+      review signals/exceptions and safe procedures. Preserve warnings and old links;
+      include affected configuration/API references without duplicating owned contracts.
+      Use approved generator/source/output mappings; protected work uses the base handoff.
+
+    requires: [specs, impact, domain-model]
+  - id: architectural-decisions
+    generates: architectural-decisions.md
+    description: Reuse, introduce, or supersede significant architectural decisions
+    template: architectural-decisions.md
+    instruction: |
+      Assess new or materially changed architecturally significant choices against
+      existing ADRs. Record Reuse existing, New ADR, Supersede existing, or No ADR
+      required, with a brief reason. Applying an established decision or adding a
+      requirement, feature, port or adapter does not itself warrant another ADR.
+      Create a record only when durable rationale is needed for a consequential choice;
+      routine reversible details stay in design. No ADR required creates no placeholder.
+      New/superseding records stay under this change's architectural-decisions/.
+      Record context, choice, meaningful alternatives, consequences and actual status
+      with a brief authority/provenance reference. Link contracts, implementation maps
+      and verification; do not duplicate test catalogues or approval-tool transcripts.
+      Proposed is not Accepted; acceptance is not publication. Preserve accepted history.
+      An exception names the specific dependency, rationale, owner, review/removal trigger,
+      and corresponding narrow test allowance. Never disable a whole layer's checks.
+      Ordinary terminology edits do not require an ADR; assess material semantic choices.
+      Map record sources, inspected baseline, destinations, and supersession explicitly.
+      Check identity collisions at integration. Do not edit maintained records/status
+      during Apply. Resolve material open decisions before dependent implementation.
+
+      arc42: the handbook's decision index links actual durable ADRs; it neither owns
+      duplicate rationale nor accepts/publishes a record. Index maintenance does not
+      warrant another ADR. Defer links until targets exist.
+
+    requires: [design, domain-model, specs, impact]
+  - id: tasks
+    generates: tasks.md
+    description: One implementation checklist plus a separate integration handoff
+    template: tasks.md
+    instruction: |
+      Create one numbered Apply checklist of small, useful slices based on the design.
+      Each slice names its process/use case, observable result, owning boundary and
+      references to design's checks; do not copy test catalogues. Keep the current checklist distinct
+      from dated replanning/execution history; avoid horizontal infrastructure backlogs.
+      Test changed executable behavior first where practical; reuse adequate checks
+      and explain exceptions. Include real-adapter failure guarantees where needed.
+      Foundation tasks establish the implementation map, test commands, CI boundary
+      checks, forbidden-dependency fixtures, and a real composition smoke check.
+      Later changes extend these checks when boundaries change; do not exempt new files.
+      Include mapped outside-tree documentation delivery and change-local preparation/
+      checks of protected models/views/ADRs. Preserve existing dirty work and snapshot
+      protected paths before Apply, including additions/deletions and generator output.
+      Record actual results in verification.md. A test link or checked task is not proof.
+      Keep protected publication in the non-checkbox Integration handoff, referencing
+      authoritative model/design/ADR mappings. Prepare integration.json as a closure
+      receipt with Pending states; it is evidence, not an eighth planning artifact.
+      Separately authorized integration must merge requirements, explicitly publish
+      required companions, reconcile supporting sections and dependent references/maps/
+      catalog, and pass closure.py. Review coverage against the mapped files/sections.
+      Do not mark a required unfinished publication as a completed or deferred closure.
+      Apply completion never authorizes sync/archive, shared-store writes, or deployment.
+
+      arc42: put affected maintained handbook page/diagram/navigation changes and
+      semantic/link/render checks in the existing Apply checklist. No empty chapters or
+      second backlog. Drafting a protected local view is preparation, not publication.
+
+      User-doc: include mapped content/navigation/asset changes, split/consolidation
+      work and selected safe checks in the existing Apply checklist. Reuse the design map;
+      record whole-unit review and exceptions, not just the added paragraph or a passing
+      render. Approved generators may not write protected targets. No artificial task
+      for a reasoned no-impact assessment; separate publication stays in the base handoff.
+
+    requires: [design, specs, domain-model, architectural-decisions, impact]
+apply:
+  requires: [proposal, impact, domain-model, specs, design, architectural-decisions, tasks]
+  tracks: tasks.md
+  instruction: |
+    Read the selected active change, project instructions, architecture policy, and
+    baseline plus its deltas/model revisions. Resolve blocking semantics/decisions.
+    Check language against the baseline overlaid with this change's proposals, not
+    against unpublished protected targets. Align code, tests and current docs; preserve
+    historical wording. Verify definition links and process meaning, not spelling alone.
+    Review affected glossary grouping and alphabetical ordering against glossary.md,
+    including multi-file navigation. Review whole affected documentation units and
+    outputs, resolve applicable quality findings and record justified exceptions.
+    Implement through the mapped application boundary and owned ports, inject concrete
+    adapters in composition, and enforce the chosen source dependency rules.
+    Work test-first where practical; run focused core tests, affected real-adapter
+    checks, architecture checks including their negative controls, and composition
+    smoke checks. A green scan covering no real modules is not evidence. Update affected
+    tests and mappings when implementation changes; report extra scope before widening it.
+    Keep one current design/task list. Start verification.md with the current conclusion
+    and separate integration status; keep dated prior attempts below or linked, without
+    erasing history. Mark work done only after required checks. Record commands,
+    environment, revisions/content basis, failures, Not run results and limitations;
+    never infer a passing result or leave competing current summaries.
+
+    WRITE BOUNDARY: All openspec/specs/** content, maintained models, ADR records/status,
+    and openspec/catalog.json remain read-only during planning and Apply, including
+    generated writes, additions, removals, and renames. Snapshot and compare protected
+    paths and preserve pre-existing dirty work. Do not sync/archive as an Apply substep.
+    Apply may update explicitly mapped descriptive docs outside that tree in the local
+    development checkout, preserving protected semantics and decision status. Check
+    actual maintained targets; optional drafts are not delivery. Stage protected
+    revisions inside the change. Never create main specs for links or catalog checks.
+
+    Check model meaning and architecture against implemented behavior, not just headings.
+    Prepare the Integration handoff and integration.json with pending publication visible.
+    Stop after Apply and report remaining integration. At separately authorized
+    integration re-read the current baseline, reconcile overlaps, merge requirement
+    deltas, explicitly publish required model/language/view/ADR and contract companions,
+    reconcile glossary/definition links, translations, mapped supporting sections and
+    dependent references/maps/catalog, then record fresh snapshots and run closure.py. Search for obsolete keys/meanings in affected references;
+    distinguish intentional historical examples. Resolve concurrent terminology conflicts;
+    check coverage, not only link existence.
+    Requirement sync alone does not authorize or perform companion publication.
+    Closure requires all three results; no pending protected target may be called current.
+    The helper is a read-only evidence check, not a publisher or proof of semantic
+    correctness. Project CI/wrappers must invoke it to make failure block closure.
+
+    arc42: update mapped descriptive handbook sources in openspec/system-architecture/
+    against the implemented design, preserving concurrent work. Verify actual pages,
+    diagrams, navigation and existing ADR links. Do not replace owned contracts or
+    duplicate implementation maps. Stage protected local-view/record updates in the
+    change and defer dependent links until authorized publication. Record actual
+    semantic/link/render results in verification.md; no deployment is implied.
+
+    User-doc: read current mapped targets and preserve concurrent work. Check real
+    entry points, labels, defaults, prerequisites and outcomes. Review whole affected
+    units and navigation; split/consolidate as mapped, retaining warnings and old links.
+    No unfilled starters in published deliverables. Run selected checks and resolve
+    review signals with reasons, including justified exceptions. Test only authorized
+    safe procedures; distinguish inspection from execution/version/role in verification.
+    Inspect generated output; do not add tools/CI/deployment merely to pass a check.
+    Protected targets and publication-dependent links remain in the base handoff.
+

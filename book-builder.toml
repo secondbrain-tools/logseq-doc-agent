@@ -1,0 +1,10 @@
+[books."arc42"]
+config = "book.arc42.toml"
+export-formats = ["markdown"]
+serve = true
+
+[books."user-doc"]
+config = "book.user-doc.toml"
+export-formats = ["markdown"]
+serve = true
+

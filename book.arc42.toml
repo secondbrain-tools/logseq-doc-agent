@@ -1,0 +1,24 @@
+[book]
+title = "Logseq Doc Agent architecture"
+language = "en"
+src = "openspec/system-architecture"
+
+[build]
+build-dir = "build/books/arc42"
+create-missing = false
+
+[output.html]
+additional-css = ["openspec/system-architecture/assets/diagram-zoom.css"]
+additional-js = [
+  "scripts/md-book-builder/.cache/scripts/mermaid/native-mdbook-mermaid-0.17.1-sha256-a6bff9c2d0c2610ca6b5695f-bc19286a2fb799dc00a3a5c69e71bee796e4e76a481581360af357c8e490e609/mermaid.min.js",
+  "scripts/md-book-builder/.cache/scripts/mermaid/native-mdbook-mermaid-0.17.1-sha256-a6bff9c2d0c2610ca6b5695f-bc19286a2fb799dc00a3a5c69e71bee796e4e76a481581360af357c8e490e609/mermaid-init.js",
+  "openspec/system-architecture/assets/diagram-zoom.js",
+]
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"
+
+# Optional generated view of actual maintained scoped ADR records.
+# Add {{#adr-index}} once in a dedicated listed chapter before enabling:
+# [preprocessor.adr]
+# command = "python3 openspec/schemas/ddd+arc42+user-doc/helpers/adr-preprocessor.py"

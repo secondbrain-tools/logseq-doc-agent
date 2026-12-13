@@ -3,7 +3,7 @@ import { generateText, generateObject } from "ai";
 import type { IAIService } from "../../application/ports/ai-service";
 import type { Message } from "../../domain/chat/types";
 import type { AgentContext } from "../../domain/agent/types";
-import { mapMessages } from "./message-mapper";
+import { mapPrompt } from "./message-mapper";
 import { ModelFactory } from "./model-factory";
 import { AgentRunner } from "./agent-runner";
 import { getCognitiveForcingPrompt } from "../../domain/evaluation/cognitive-forcing.prompt";
@@ -86,10 +86,8 @@ export class VercelAIAdapter implements IAIService {
     }
 
     // Build messages with agent system prompt
-    let coreMessages = mapMessages(messages);
-    if (agentContext?.prompt) {
-      let systemPrompt = agentContext.prompt;
-
+    let systemPrompt = agentContext?.prompt;
+    if (systemPrompt) {
       // Inject cognitive forcing instructions if we are performing an evaluation
       // We can infer this if the system prompt mentions evaluation or if specific tools are enabled
       // For now, we'll append it to any system prompt if settings are active,
@@ -117,13 +115,13 @@ export class VercelAIAdapter implements IAIService {
         systemPrompt += `\n\n### COGNITIVE FORCING RULES (Apply these WHEN performing block evaluations):\n${cognitiveForcingInstructions}`;
       }
 
-      // Prepend system message with agent prompt
-      coreMessages = [{ role: "system", content: systemPrompt }, ...coreMessages];
       console.log("[VercelAIAdapter] Added agent system prompt", systemPrompt);
     }
 
-    const runner = new AgentRunner(model, toolsMap, coreMessages, disableStreaming, {
+    const prompt = mapPrompt(messages, systemPrompt);
+    const runner = new AgentRunner(model, toolsMap, prompt.messages, disableStreaming, {
       ...options,
+      instructions: prompt.instructions,
       abortSignal: signal,
       maxLoops: maxAgentCycles,
     });
@@ -139,11 +137,9 @@ export class VercelAIAdapter implements IAIService {
     console.log("[VercelAIAdapter] generateText called", { modelId, providerId });
 
     const model = this.modelFactory.getModel(modelId, providerId);
-    const coreMessages = mapMessages(messages);
-
     const result = await generateText({
       model,
-      messages: coreMessages,
+      ...mapPrompt(messages),
       abortSignal: signal,
     });
 
@@ -160,12 +156,10 @@ export class VercelAIAdapter implements IAIService {
     console.log("[VercelAIAdapter] generateObject called", { modelId, providerId });
 
     const model = this.modelFactory.getModel(modelId, providerId);
-    const coreMessages = mapMessages(messages);
-
     const result = await generateObject({
       model,
       schema,
-      messages: coreMessages,
+      ...mapPrompt(messages),
       abortSignal: signal,
     });
 

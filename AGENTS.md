@@ -6,6 +6,8 @@ code before planning. Use `ddd+arc42+user-doc`; keep planning in the selected
 change and map the actual use case, ports, adapters, composition, and checks.
 Do not invent specs, domain concepts, or ADRs to fill templates.
 
+Use openspec for all src-related changes - except solving merge conflicts, linter and prettier issues and refactorings that would not be reflected in the spec.
+
 During Apply, preserve the requirement baseline, maintained models, ADR records
 and status, and catalog. Only deliver descriptive documentation explicitly mapped
 by the change. Integrate and archive only with separate authorization: reconcile

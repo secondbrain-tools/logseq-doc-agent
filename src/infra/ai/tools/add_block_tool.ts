@@ -11,6 +11,8 @@ import {
 } from "./subtree-parser";
 import { insertSubtreeRecursive } from "./block-operations";
 import { getCurrentLogseqApi } from "../../logseq";
+import type { LogseqApi } from "../../../application/ports/logseq-ports";
+import type { BlockEntity } from "@logseq/libs/dist/LSPlugin.user";
 
 /**
  * Creates the addBlock tool with injected context.
@@ -91,98 +93,182 @@ On partial failure, returns tree built so far + error.`,
     }) => {
       try {
         const logseq = getCurrentLogseqApi();
-        let cleanTargetId = sanitizeBlockId(targetId);
+        const resolved = await resolveTargetBlock(logseq, targetId);
+        if ("error" in resolved) return resolved.error;
 
-        let targetBlock = await logseq.getBlock(cleanTargetId);
-        if (!targetBlock) {
-          // Fallback: Check if it's a page
-          const page = await logseq.getPage(cleanTargetId as any);
-          if (page) {
-            targetBlock = page as any; // Treating page as block for uuid access
-          }
-        }
+        const rootOptions = buildRootInsertOptions(anchor);
 
-        if (!targetBlock || !targetBlock.uuid) {
-          return `Error: Could not find target block or page with ID ${targetId}`;
-        }
-        const targetUuid = targetBlock.uuid;
-
-        // Logseq insertBlock options for the root block
-        const rootOptions: any = {};
-        if (anchor === "before") {
-          rootOptions.sibling = true;
-          rootOptions.before = true;
-        } else if (anchor === "after") {
-          rootOptions.sibling = true;
-          rootOptions.before = false;
-        }
-        // else 'parent' -> defaults (child)
-
-        // If parse_subtrees is false, use the old behavior
         if (!parse_subtrees) {
-          const finalContent = sanitizeContent(content);
-          const newBlock = await logseq.insertBlock(targetUuid, finalContent, rootOptions);
-
-          if (!newBlock) {
-            return `Error: Failed to insert block at ${targetId}`;
-          }
-
-          if (ordered && newBlock.uuid) {
-            await logseq.upsertBlockProperty(newBlock.uuid, "logseq.order-list-type", "number");
-          }
-
-          if (newBlock && context.merge) {
-            const blockUuid = newBlock.uuid;
-            if (blockUuid) {
-              const mergeData: MergeEntity = { type: "add" };
-              await logseq.upsertBlockProperty(
-                blockUuid,
-                "logseq-doc-agent.merge",
-                JSON.stringify(mergeData),
-              );
-            }
-          }
-
-          let blockId: number | undefined = newBlock.id;
-          if (blockId === undefined && newBlock.uuid) {
-            const fetchedBlock = await logseq.getBlock(newBlock.uuid);
-            blockId = fetchedBlock?.id;
-          }
-
-          const idStr = blockId !== undefined ? String(blockId) : "unknown";
-          return `Successfully added block (id:${idStr}) ${anchor} ${targetId}.`;
+          return await insertSingleBlock(
+            logseq,
+            targetId,
+            resolved.uuid,
+            content,
+            rootOptions,
+            context,
+            anchor,
+            ordered,
+          );
         }
 
-        // Parse subtrees mode (default)
-        const parsedTree = parseSubtree(content);
-
-        // Apply root-level ordered flag if explicitly passed
-        if (ordered === true) {
-          parsedTree.ordered = true;
-        }
-
-        // Insert the tree recursively
-        const insertedTree = await insertSubtreeRecursive(
-          targetUuid,
-          parsedTree,
+        return await insertParsedSubtree(
+          logseq,
+          targetId,
+          resolved.uuid,
+          content,
           rootOptions,
-          context.merge,
+          context,
+          anchor,
+          ordered,
         );
-
-        // Format and return the result
-        const resultTree = formatResultTree(insertedTree);
-
-        if (insertedTree.error) {
-          return `Partial success (error occurred):\n${resultTree}`;
-        }
-
-        return `Successfully added subtree ${anchor} ${targetId}:\n${resultTree}`;
       } catch (e) {
         console.error("[AddBlockTool] Error:", e);
         return `Error adding block: ${e}`;
       }
     },
   } as any);
+
+/** Result of resolving an add-target: either a UUID or a user-facing error. */
+type TargetResolution = { uuid: string } | { error: string };
+
+/**
+ * Resolves the target of an insertion to a UUID, falling back to page lookup
+ * when no block with the given ID exists.
+ */
+async function resolveTargetBlock(
+  logseq: LogseqApi,
+  targetId: number | string,
+): Promise<TargetResolution> {
+  const cleanTargetId = sanitizeBlockId(targetId);
+  let targetBlock = await logseq.getBlock(cleanTargetId);
+  if (!targetBlock) {
+    // Fallback: Check if it's a page (getPage's declared param is narrower than
+    // what the runtime accepts, so the sanitized ID needs widening)
+    const pageId = cleanTargetId as unknown as string;
+    targetBlock = await logseq.getPage(pageId);
+  }
+
+  if (!targetBlock || !targetBlock.uuid) {
+    return { error: `Error: Could not find target block or page with ID ${targetId}` };
+  }
+  return { uuid: targetBlock.uuid };
+}
+
+/**
+ * Logseq insertBlock options for the root block.
+ * 'parent' keeps the defaults (append as child).
+ */
+function buildRootInsertOptions(
+  anchor: "parent" | "before" | "after",
+): { sibling?: boolean; before?: boolean } {
+  if (anchor === "before") return { sibling: true, before: true };
+  if (anchor === "after") return { sibling: true, before: false };
+  return {};
+}
+
+/** Marks the root block as an ordered (numbered) list item when requested. */
+async function applyOrderedFlag(
+  logseq: LogseqApi,
+  uuid: string | undefined,
+  ordered?: boolean,
+): Promise<void> {
+  if (ordered && uuid) {
+    await logseq.upsertBlockProperty(uuid, "logseq.order-list-type", "number");
+  }
+}
+
+/** Records merge metadata on the newly inserted block. */
+async function markAddedBlockForMerge(
+  logseq: LogseqApi,
+  newBlock: BlockEntity | null,
+): Promise<void> {
+  const blockUuid = newBlock?.uuid;
+  if (blockUuid) {
+    const mergeData: MergeEntity = { type: "add" };
+    await logseq.upsertBlockProperty(
+      blockUuid,
+      "logseq-doc-agent.merge",
+      JSON.stringify(mergeData),
+    );
+  }
+}
+
+/** Resolves the numeric block ID, fetching by UUID when the insert result lacks one. */
+async function resolveInsertedBlockId(
+  logseq: LogseqApi,
+  newBlock: BlockEntity,
+): Promise<number | undefined> {
+  let blockId: number | undefined = newBlock.id;
+  if (blockId === undefined && newBlock.uuid) {
+    const fetchedBlock = await logseq.getBlock(newBlock.uuid);
+    blockId = fetchedBlock?.id;
+  }
+  return blockId;
+}
+
+/** Legacy single-block insertion path (parse_subtrees=false). */
+async function insertSingleBlock(
+  logseq: LogseqApi,
+  rawTargetId: number | string,
+  targetUuid: string,
+  content: string,
+  rootOptions: { sibling?: boolean; before?: boolean },
+  context: { merge: boolean },
+  anchor: "parent" | "before" | "after",
+  ordered?: boolean,
+): Promise<string> {
+  const newBlock = await logseq.insertBlock(targetUuid, sanitizeContent(content), rootOptions);
+  if (!newBlock) {
+    return `Error: Failed to insert block at ${rawTargetId}`;
+  }
+
+  await applyOrderedFlag(logseq, newBlock.uuid, ordered);
+
+  if (context.merge) {
+    await markAddedBlockForMerge(logseq, newBlock);
+  }
+
+  const blockId = await resolveInsertedBlockId(logseq, newBlock);
+  const idStr = blockId !== undefined ? String(blockId) : "unknown";
+  return `Successfully added block (id:${idStr}) ${anchor} ${rawTargetId}.`;
+}
+
+/** Default subtree insertion path: parse, insert recursively, format the result tree. */
+async function insertParsedSubtree(
+  logseq: LogseqApi,
+  rawTargetId: number | string,
+  targetUuid: string,
+  content: string,
+  rootOptions: { sibling?: boolean; before?: boolean },
+  context: { merge: boolean },
+  anchor: "parent" | "before" | "after",
+  ordered?: boolean,
+): Promise<string> {
+  // Parse subtrees mode (default)
+  const parsedTree = parseSubtree(content);
+
+  // Apply root-level ordered flag if explicitly passed
+  if (ordered === true) {
+    parsedTree.ordered = true;
+  }
+
+  // Insert the tree recursively
+  const insertedTree = await insertSubtreeRecursive(
+    targetUuid,
+    parsedTree,
+    rootOptions,
+    context.merge,
+  );
+
+  // Format and return the result
+  const resultTree = formatResultTree(insertedTree);
+
+  if (insertedTree.error) {
+    return `Partial success (error occurred):\n${resultTree}`;
+  }
+
+  return `Successfully added subtree ${anchor} ${rawTargetId}:\n${resultTree}`;
+}
 
 /**
  * Recursively inserts a parsed block tree into Logseq.

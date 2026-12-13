@@ -73,32 +73,58 @@ export function buildIdRemap(
   // Walk the source tree and look up each block by content
   function matchRecursive(blocks: SnapshotBlock[]) {
     for (const block of blocks) {
-      const key = normalizeContent(block.content);
-      if (key.length > 0 && targetIndex.has(key)) {
-        map.set(block.id, targetIndex.get(key)!);
-      } else if (key.length > 0) {
-        // Fallback: substring match for edited content (prefix added/removed)
-        let found = false;
-        for (const [targetKey, targetId] of targetIndex) {
-          if (targetKey.includes(key) || key.includes(targetKey)) {
-            console.log(
-              `[IdRemapper] Fuzzy match: source ${block.id} "${key}" ~ target ${targetId} "${targetKey}"`,
-            );
-            map.set(block.id, targetId);
-            found = true;
-            break;
-          }
-        }
-        if (!found) {
-          console.warn(`[IdRemapper] No match for source block ${block.id}: "${key}"`);
-        }
-      }
+      matchBlock(block, targetIndex, map);
       matchRecursive(block.children);
     }
   }
 
   matchRecursive(sourceTree.blocks);
   return map;
+}
+
+/**
+ * Fallback: substring match for edited content (prefix added/removed).
+ * Returns the first fuzzy target match, or null when none exists.
+ */
+function findFuzzyMatch(
+  key: string,
+  targetIndex: Map<string, number>,
+): { id: number; key: string } | null {
+  for (const [targetKey, targetId] of targetIndex) {
+    if (targetKey.includes(key) || key.includes(targetKey)) {
+      return { id: targetId, key: targetKey };
+    }
+  }
+  return null;
+}
+
+/**
+ * Matches one source block against the target index: exact content first,
+ * then fuzzy substring fallback.
+ */
+function matchBlock(
+  block: SnapshotBlock,
+  targetIndex: Map<string, number>,
+  map: Map<number, number>,
+): void {
+  const key = normalizeContent(block.content);
+  if (key.length === 0) return;
+
+  const exactId = targetIndex.get(key);
+  if (exactId !== undefined) {
+    map.set(block.id, exactId);
+    return;
+  }
+
+  const fuzzy = findFuzzyMatch(key, targetIndex);
+  if (fuzzy) {
+    console.log(
+      `[IdRemapper] Fuzzy match: source ${block.id} "${key}" ~ target ${fuzzy.id} "${fuzzy.key}"`,
+    );
+    map.set(block.id, fuzzy.id);
+  } else {
+    console.warn(`[IdRemapper] No match for source block ${block.id}: "${key}"`);
+  }
 }
 
 /**
@@ -141,43 +167,87 @@ export function buildFullRemap(
   return chainIdMaps(chatlogToSnapshot, snapshotToCurrent);
 }
 
+/** Tool-call argument fields that hold block IDs eligible for remapping. */
+const REMAPPABLE_ID_FIELDS = ["id", "targetId", "parentId"] as const;
+
+/**
+ * Shape of a chatlog message part carrying tool-call arguments.
+ * The chatlog input is untyped JSON, so these fields are only structural hints.
+ */
+interface ChatlogToolPart {
+  type?: unknown;
+  toolName?: unknown;
+  toolArgs?: Record<string, unknown>;
+}
+
+/** Shape of one chatlog message (structural hint over untyped JSON). */
+interface ChatlogMessage {
+  parts?: ChatlogToolPart[];
+}
+
+/**
+ * Rewrites the remappable numeric ID fields of one tool-call argument object.
+ */
+function remapToolCallIds(args: Record<string, unknown>, idMap: Map<number, number>): void {
+  for (const field of REMAPPABLE_ID_FIELDS) {
+    const oldId = args[field];
+    if (typeof oldId !== "number") continue;
+    const newId = idMap.get(oldId);
+    if (newId === undefined) {
+      console.warn(`[IdRemapper] Tool call referenced ID ${oldId} but no remap available.`);
+      continue;
+    }
+    args[field] = newId;
+  }
+}
+
+/**
+ * Rewrites the embedded document reference of a getLogseqDocument tool call.
+ */
+function remapDocumentArg(args: Record<string, unknown>, idMap: Map<number, number>): void {
+  if (typeof args.document !== "string") return;
+  const num = parseInt(args.document, 10);
+  const newId = idMap.get(num);
+  if (!isNaN(num) && newId !== undefined) {
+    args.document = String(newId);
+  }
+}
+
+/** Remaps a single message part when it carries tool-call arguments. */
+function remapToolCallPart(part: ChatlogToolPart, idMap: Map<number, number>): void {
+  const isToolCall = part.type === "tool_call" || part.type === "tool-call";
+  if (!isToolCall || !part.toolArgs) return;
+
+  remapToolCallIds(part.toolArgs, idMap);
+  if (part.toolName === "getLogseqDocument") {
+    remapDocumentArg(part.toolArgs, idMap);
+  }
+}
+
+/** Remaps every tool-call part of one chatlog message. */
+function remapMessage(message: ChatlogMessage, idMap: Map<number, number>): void {
+  const parts = message.parts;
+  if (!Array.isArray(parts)) return;
+
+  for (const part of parts) {
+    remapToolCallPart(part, idMap);
+  }
+}
+
 /**
  * Traverses a chatlog structure and rewrites all 'id' and 'targetId' fields
  * in 'tool_call' arguments using the provided remapping table.
  */
 export function remapChatlog(chatlog: any, idMap: Map<number, number>): any {
   const remapped = structuredClone(chatlog);
+  const messages = remapped.messages;
 
-  if (!remapped.messages || !Array.isArray(remapped.messages)) {
+  if (!Array.isArray(messages)) {
     return remapped;
   }
 
-  for (const msg of remapped.messages) {
-    if (!msg.parts || !Array.isArray(msg.parts)) continue;
-
-    for (const part of msg.parts) {
-      if ((part.type === "tool_call" || part.type === "tool-call") && part.toolArgs) {
-        const args = part.toolArgs;
-
-        for (const field of ["id", "targetId", "parentId"]) {
-          if (typeof args[field] === "number") {
-            const oldId = args[field];
-            if (idMap.has(oldId)) {
-              args[field] = idMap.get(oldId)!;
-            } else {
-              console.warn(`[IdRemapper] Tool call referenced ID ${oldId} but no remap available.`);
-            }
-          }
-        }
-
-        if (part.toolName === "getLogseqDocument" && typeof args.document === "string") {
-          const num = parseInt(args.document, 10);
-          if (!isNaN(num) && idMap.has(num)) {
-            args.document = String(idMap.get(num)!);
-          }
-        }
-      }
-    }
+  for (const msg of messages) {
+    remapMessage(msg, idMap);
   }
 
   return remapped;

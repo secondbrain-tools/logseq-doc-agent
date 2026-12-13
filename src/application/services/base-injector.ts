@@ -19,7 +19,7 @@ export abstract class BaseBlockInjector<TData> {
   ) {}
 
   protected abstract getInjectionConfig(): InjectionConfig;
-  protected abstract getComponent(): any;
+  protected abstract getComponent(): Promise<any>;
   protected abstract parseProperty(content: string, blockId: string): TData | null;
   protected abstract getComponentProps(blockId: string, data: TData, blockContent?: string): any;
   protected abstract getQuery(currentPage: any): string;
@@ -97,112 +97,120 @@ export abstract class BaseBlockInjector<TData> {
 
   protected async injectFromCache() {
     try {
-      const validUuids = this.validUuidsCache;
-      if (validUuids.size === 0) return;
+      const elements = this.resolveInjectionTargets(this.validUuidsCache);
+      if (!elements) return;
 
-      // Find DOM elements for control injection (query by UUID)
-      const uuidArray = Array.from(validUuids);
-      const elements = this.componentInjector.findBlockElements(uuidArray);
-
-      // DEBUG: Identify which UUIDs were NOT found in DOM
-      if (elements.length < uuidArray.length) {
-        const foundUuids = new Set<string>();
-        elements.forEach((el) => {
-          const id = this.componentInjector.getBlockIdFromElement(el);
-          if (id) foundUuids.add(id);
-        });
-
-        const missingUuids = uuidArray.filter((uuid) => !foundUuids.has(uuid));
-        if (missingUuids.length > 0) {
-          // Only warn if significant count or excessive debugging needed
-          // console.warn(`[${this.logPrefix}] WARNING: ${missingUuids.length} blocks from DB were NOT found in DOM.`);
-        }
-      }
+      // Lazy component loading breaks the services <-> usecase <-> component
+      // import cycle; the specifier is author-time-known but must load on demand.
+      const component = await this.getComponent();
 
       for (const element of elements) {
         try {
-          const blockId = this.componentInjector.getBlockIdFromElement(element);
-          if (!blockId) continue;
-
-          const config = this.getInjectionConfig();
-
-          // Determine injection target (default to element, but prefer config.targetSelector)
-          let targetElement = element;
-
-          if (config.targetSelector) {
-            const targetContainer = element.querySelector(config.targetSelector);
-            if (targetContainer) {
-              targetElement = targetContainer as HTMLElement;
-            } else {
-              // Strict behavior: if target selector is specified but not found, skip injection
-              console.warn(
-                `[${this.logPrefix}] Skipping ${blockId}: Target selector ${config.targetSelector} not found.`,
-              );
-              continue;
-            }
-          }
-
-          // Scoped Duplicate Detection
-          // Since components might not have consistent classes yet, we can check for a data attribute or class
-          // For now, let's assume valid injection adds a certain class or we check for the component container class
-          if (this.checkForExistingInjection(targetElement)) {
-            console.log(
-              `[${this.logPrefix}] Skipping ${blockId}: Injected component already present`,
-            );
-            continue;
-          }
-
-          // Fetch Property
-          // console.log(`[${this.logPrefix}] Fetching property for ${blockId}...`);
-          const propertyName = this.getPropertyName();
-          const rawContent = await this.logseqApi.Editor.getBlockPropertyContent(
-            blockId,
-            propertyName,
-          );
-
-          let data: TData | null = null;
-
-          if (rawContent) {
-            data = this.parseProperty(rawContent, blockId);
-          } else {
-            console.warn(
-              `[${this.logPrefix}] Property ${propertyName} not found or empty for ${blockId}.`,
-            );
-            // No fallback to getBlock() as it masks issues
-          }
-
-          if (data) {
-            let blockContent: string | undefined;
-            if (this.fetchBlockContent()) {
-              try {
-                blockContent = (await this.logseqApi.Editor.getBlockText(blockId)) ?? undefined;
-              } catch {
-                // non-fatal — preview just won't show
-              }
-            }
-
-            const props = this.getComponentProps(blockId, data, blockContent);
-
-            const container = this.componentInjector.injectComponentWithPosition(
-              targetElement,
-              this.getComponent(),
-              config.position,
-              props,
-            );
-
-            // Add identifier class for duplicate detection if needed
-            if (config.containerClass) {
-              container.classList.add(config.containerClass);
-            }
-
-            // console.log(`[${this.logPrefix}] Successfully injected for block ${blockId}`);
-          }
+          await this.injectForElement(element, component);
         } catch (e) {
           console.error(`[${this.logPrefix}] Error processing element:`, e);
         }
       }
     } catch (e) {
       console.error(`[${this.logPrefix}] Error in injectFromCache:`, e);
+    }
+  }
+
+  /** Maps cached UUIDs to DOM elements; null when the cache is empty (nothing to inject). */
+  private resolveInjectionTargets(validUuids: Set<string>): HTMLElement[] | null {
+    if (validUuids.size === 0) return null;
+    return this.componentInjector.findBlockElements(Array.from(validUuids));
+  }
+
+  private async injectForElement(element: HTMLElement, component: unknown): Promise<void> {
+    const blockId = this.componentInjector.getBlockIdFromElement(element);
+    if (!blockId) return;
+
+    const config = this.getInjectionConfig();
+
+    // Determine injection target (default to element, but prefer config.targetSelector)
+    const targetElement = this.resolveInjectionTarget(element, blockId, config);
+    if (!targetElement) return;
+
+    // Scoped Duplicate Detection
+    if (this.checkForExistingInjection(targetElement)) {
+      console.log(
+        `[${this.logPrefix}] Skipping ${blockId}: Injected component already present`,
+      );
+      return;
+    }
+
+    const data = await this.fetchBlockData(blockId);
+    if (!data) return;
+
+    await this.injectComponentIntoTarget(targetElement, blockId, component, config, data);
+  }
+
+  /** Returns the element to inject into, or null to skip (strict: selector not found). */
+  private resolveInjectionTarget(
+    element: HTMLElement,
+    blockId: string,
+    config: InjectionConfig,
+  ): HTMLElement | null {
+    if (!config.targetSelector) return element;
+
+    const targetContainer = element.querySelector(config.targetSelector);
+    if (targetContainer) return targetContainer as HTMLElement;
+
+    // Strict behavior: if target selector is specified but not found, skip injection
+    console.warn(
+      `[${this.logPrefix}] Skipping ${blockId}: Target selector ${config.targetSelector} not found.`,
+    );
+    return null;
+  }
+
+  /** Fetches and parses the block property; null (with a warning) when missing or unparseable. */
+  private async fetchBlockData(blockId: string): Promise<TData | null> {
+    const propertyName = this.getPropertyName();
+    const rawContent = await this.logseqApi.Editor.getBlockPropertyContent(
+      blockId,
+      propertyName,
+    );
+
+    if (rawContent) return this.parseProperty(rawContent, blockId);
+
+    console.warn(
+      `[${this.logPrefix}] Property ${propertyName} not found or empty for ${blockId}.`,
+    );
+    // No fallback to getBlock() as it masks issues
+    return null;
+  }
+
+  private async injectComponentIntoTarget(
+    targetElement: HTMLElement,
+    blockId: string,
+    component: unknown,
+    config: InjectionConfig,
+    data: TData,
+  ): Promise<void> {
+    const props = this.getComponentProps(blockId, data, await this.fetchBlockText(blockId));
+
+    const container = this.componentInjector.injectComponentWithPosition(
+      targetElement,
+      component,
+      config.position,
+      props,
+    );
+
+    // Add identifier class for duplicate detection if needed
+    if (config.containerClass) {
+      container.classList.add(config.containerClass);
+    }
+  }
+
+  /** Block plain-text content for props when enabled; undefined when unavailable (non-fatal). */
+  private async fetchBlockText(blockId: string): Promise<string | undefined> {
+    if (!this.fetchBlockContent()) return undefined;
+    try {
+      return (await this.logseqApi.Editor.getBlockText(blockId)) ?? undefined;
+    } catch {
+      // non-fatal — preview just won't show
+      return undefined;
     }
   }
 

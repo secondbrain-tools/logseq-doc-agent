@@ -121,6 +121,144 @@ export function parseSubtree(input: string): ParsedBlock {
   };
 }
 
+function itemContentOf(line: LineInfo): string {
+  if (!line.isAnyItem) {
+    return line.content;
+  }
+  if (line.isOrderedItem) {
+    return extractOrderedListContent(line.original);
+  }
+  if (line.isListItem) {
+    return extractListContent(line.original);
+  }
+  return line.content;
+}
+
+function emptyLineInfo(indentLevel: number): LineInfo {
+  return {
+    original: "",
+    indentLevel,
+    isListItem: false,
+    isOrderedItem: false,
+    isHeaderItem: false,
+    isAnyItem: false,
+    isProperty: false,
+    content: "",
+  };
+}
+
+function appendInlineContent(block: ParsedBlock, pendingEmptyLines: number, line: LineInfo): void {
+  for (let j = 0; j < pendingEmptyLines; j++) {
+    block.content += "\n";
+  }
+  block.content += "\n" + line.content;
+}
+
+function appendChildLines(
+  childLines: LineInfo[],
+  pendingEmptyLines: number,
+  baseIndent: number,
+): void {
+  for (let j = 0; j < pendingEmptyLines; j++) {
+    childLines.push(emptyLineInfo(baseIndent));
+  }
+}
+
+type ContinuationKind = "break" | "property" | "child" | "inline";
+
+function classifyContinuation(
+  line: LineInfo,
+  baseIndent: number,
+  hasSeenChild: boolean,
+): ContinuationKind {
+  if (line.indentLevel < baseIndent) {
+    return "break";
+  }
+  if (line.indentLevel === baseIndent && (line.isAnyItem || hasSeenChild)) {
+    return "break";
+  }
+  if (line.isProperty) {
+    return "property";
+  }
+  if (line.isAnyItem) {
+    return "child";
+  }
+  return "inline";
+}
+
+interface ConsumeState {
+  i: number;
+  hasSeenChild: boolean;
+  pendingEmptyLines: number;
+}
+
+function applyPropertyLine(block: ParsedBlock, line: LineInfo, state: ConsumeState): void {
+  const prop = parseProperty(line.original);
+  if (prop) {
+    block.properties[prop.key] = prop.value;
+  }
+  state.pendingEmptyLines = 0;
+}
+
+function applyContinuationLine(
+  block: ParsedBlock,
+  childLines: LineInfo[],
+  line: LineInfo,
+  baseIndent: number,
+  state: ConsumeState,
+): void {
+  const kind = classifyContinuation(line, baseIndent, state.hasSeenChild);
+  if (kind === "property") {
+    applyPropertyLine(block, line, state);
+    return;
+  }
+
+  if (kind === "child") {
+    state.hasSeenChild = true;
+  }
+
+  if (state.hasSeenChild) {
+    appendChildLines(childLines, state.pendingEmptyLines, baseIndent + 1);
+    childLines.push(line);
+  } else {
+    appendInlineContent(block, state.pendingEmptyLines, line);
+  }
+  state.pendingEmptyLines = 0;
+}
+
+function consumeBlockLines(
+  lines: LineInfo[],
+  start: number,
+  baseIndent: number,
+  block: ParsedBlock,
+): number {
+  const state: ConsumeState = { i: start, hasSeenChild: false, pendingEmptyLines: 0 };
+  const childLines: LineInfo[] = [];
+
+  while (state.i < lines.length) {
+    const nextLine = lines[state.i];
+
+    if (nextLine.content === "") {
+      state.pendingEmptyLines++;
+      state.i++;
+      continue;
+    }
+
+    if (classifyContinuation(nextLine, baseIndent, state.hasSeenChild) === "break") {
+      break;
+    }
+
+    applyContinuationLine(block, childLines, nextLine, baseIndent, state);
+    state.i++;
+  }
+
+  if (childLines.length > 0) {
+    block.children = parseListItems(childLines, baseIndent + 1);
+  }
+
+  return state.i;
+}
+
 function parseListItems(lines: LineInfo[], baseIndent: number): ParsedBlock[] {
   const result: ParsedBlock[] = [];
   let i = 0;
@@ -130,97 +268,14 @@ function parseListItems(lines: LineInfo[], baseIndent: number): ParsedBlock[] {
 
     if (line.content === "") {
       i++;
-      continue;
-    }
-
-    if (line.indentLevel === baseIndent) {
-      let itemContent = line.content;
-      if (line.isAnyItem) {
-        if (line.isOrderedItem) {
-          itemContent = extractOrderedListContent(line.original);
-        } else if (line.isListItem) {
-          itemContent = extractListContent(line.original);
-        } else if (line.isHeaderItem) {
-          itemContent = line.content;
-        }
-      }
-
+    } else if (line.indentLevel === baseIndent) {
       const block: ParsedBlock = {
-        content: itemContent,
+        content: itemContentOf(line),
         properties: {},
         children: [],
         ordered: line.isOrderedItem ? true : undefined,
       };
-
-      i++;
-
-      const childLines: LineInfo[] = [];
-      let hasSeenChild = false;
-      let pendingEmptyLines = 0;
-
-      while (i < lines.length) {
-        const nextLine = lines[i];
-
-        if (nextLine.content === "") {
-          pendingEmptyLines++;
-          i++;
-          continue;
-        }
-
-        if (nextLine.indentLevel < baseIndent) {
-          break;
-        }
-
-        if (nextLine.indentLevel === baseIndent) {
-          if (nextLine.isAnyItem || hasSeenChild) {
-            break;
-          }
-        }
-
-        if (nextLine.isProperty) {
-          const prop = parseProperty(nextLine.original);
-          if (prop) {
-            block.properties[prop.key] = prop.value;
-          }
-          pendingEmptyLines = 0;
-          i++;
-          continue;
-        }
-
-        if (nextLine.isAnyItem) {
-          hasSeenChild = true;
-        }
-
-        if (!hasSeenChild) {
-          for (let j = 0; j < pendingEmptyLines; j++) {
-            block.content += "\n";
-          }
-          pendingEmptyLines = 0;
-          block.content += "\n" + nextLine.content;
-        } else {
-          for (let j = 0; j < pendingEmptyLines; j++) {
-            childLines.push({
-              original: "",
-              indentLevel: baseIndent + 1,
-              isListItem: false,
-              isOrderedItem: false,
-              isHeaderItem: false,
-              isAnyItem: false,
-              isProperty: false,
-              content: "",
-            });
-          }
-          pendingEmptyLines = 0;
-          childLines.push(nextLine);
-        }
-
-        i++;
-      }
-
-      if (childLines.length > 0) {
-        block.children = parseListItems(childLines, baseIndent + 1);
-      }
-
+      i = consumeBlockLines(lines, i + 1, baseIndent, block);
       result.push(block);
     } else if (line.indentLevel < baseIndent) {
       break;

@@ -1,0 +1,53 @@
+{
+  "$schema": "./node_modules/fallow/schema.json",
+  "supportEntry": [
+    "scripts/setup-logseq.ts",
+    "svelte.config.js",
+    "tests/*.html"
+  ],
+  "dynamicallyLoaded": [
+    "openspec/system-architecture/assets/**"
+  ],
+  "ignoreDependencies": [
+    "electron-playwright-mcp"
+  ],
+  "ignoreUnresolvedImports": [
+    "/dist/**",
+    "./index.css"
+  ],
+  "ignoreExports": [
+    {
+      "file": "src/ui/components/chat/message-bubble.utils.ts",
+      "exports": ["ToolSubGroup"]
+    },
+    {
+      "file": "src/ui/components/chat/ContextPicker.svelte",
+      "exports": ["handleKeyDown"]
+    },
+    {
+      "file": "src/ui/components/chat/PickerOverlay.svelte",
+      "exports": ["handleKeyDown"]
+    },
+    {
+      "file": "src/ui/components/chat/PromptPicker.svelte",
+      "exports": ["handleKeyDown"]
+    }
+  ],
+  "unusedComponentProps": {
+    "ignorePattern": "^isMergeOn$"
+  },
+  "usedClassMembers": [
+    "getMergeTree",
+    "acceptDelete",
+    "quickAcceptWithChildren",
+    "revertMergeWithChildren",
+    "registerPagebarItem",
+    "toggleExpand"
+  ],
+  "circularDependencies": {
+    "ignoreLazyImports": true
+  },
+  "rules": {
+    "dev-dependencies-in-production": "off"
+  }
+}

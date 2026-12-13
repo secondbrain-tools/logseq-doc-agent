@@ -4,6 +4,7 @@ import { fade } from "svelte/transition";
 import type { AgentDefinition } from "../../../domain/agent/types";
 import ChatModal from "./ChatModal.svelte";
 import { clickHandler } from "../../util/actions";
+import { popoverStyleFor, selectorLabel, splitAgents } from "./agent-selector-logic";
 
 interface Props {
   agents: AgentDefinition[];
@@ -28,14 +29,11 @@ let cleanupListeners = () => {};
 // Derived
 // Derived
 let selectedAgent = $derived(agents.find((a) => a.name === value) || null);
-let displayName = $derived(selectedAgent?.name || "Select Agent");
+let displayName = $derived(selectorLabel(selectedAgent));
 
-// Filter agents for popover (only enabled)
-let popoverAgents = $derived(agents.filter((a) => a.enabled));
-
-// Split agents for modal (Enabled vs Disabled)
-let enabledAgents = $derived(agents.filter((a) => a.enabled));
-let disabledAgents = $derived(agents.filter((a) => !a.enabled));
+// Split agents for modal (Enabled vs Disabled); popover only shows enabled ones.
+let { enabled: popoverAgents, disabled: disabledAgents } = $derived(splitAgents(agents));
+let enabledAgents = $derived(popoverAgents);
 
 function toggleOpen(e: MouseEvent) {
   if (!disabled) {
@@ -63,20 +61,7 @@ function openModal(e: MouseEvent) {
 function updatePosition() {
   if (!isOpen || !triggerRef) return;
 
-  const rect = triggerRef.getBoundingClientRect();
-  const gap = 4;
-  const top = rect.top - gap;
-  const left = rect.left;
-  const width = Math.max(rect.width, 220); // Slightly wider for the header
-
-  popoverStyle = `
-            position: fixed;
-            top: ${top}px;
-            left: ${left}px;
-            width: ${width}px;
-            transform: translateY(-100%);
-            z-index: 99999;
-        `;
+  popoverStyle = popoverStyleFor(triggerRef.getBoundingClientRect());
 }
 
 // --- Actions ---
@@ -141,6 +126,128 @@ onDestroy(() => {
 });
 </script>
 
+{#snippet defaultBadge(agent: AgentDefinition)}
+  {#if agent.isDefault}
+    <span class="lda-agent-badge">default</span>
+  {/if}
+{/snippet}
+
+{#snippet checkIcon()}
+  <svg
+    class="lda-check"
+    xmlns="http://www.w3.org/2000/svg"
+    width="14"
+    height="14"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="3"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    <polyline points="20 6 9 17 4 12"></polyline>
+  </svg>
+{/snippet}
+
+{#snippet popoverItem(agent: AgentDefinition)}
+  <button
+    class="lda-agent-item compact"
+    class:selected={agent.name === value}
+    class:is-default={agent.isDefault}
+    use:genericClick={() => selectAgent(agent)}
+    title={agent.name}
+  >
+    <div class="lda-agent-item-content">
+      <span class="lda-agent-item-name">{agent.name}</span>
+      {@render defaultBadge(agent)}
+    </div>
+    {#if agent.name === value}
+      {@render checkIcon()}
+    {/if}
+  </button>
+{/snippet}
+
+{#snippet popoverList()}
+  <div class="lda-popover-list">
+    {#each popoverAgents as agent}
+      {@render popoverItem(agent)}
+    {/each}
+    {#if popoverAgents.length === 0}
+      <div class="lda-no-agents">No active agents</div>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet cardBody(agent: AgentDefinition)}
+  {#if agent.description}
+    <p class="lda-agent-card-desc">{agent.description}</p>
+  {/if}
+  <div class="lda-agent-card-meta">
+    <span class="lda-tools-info">
+      Tools: {agent.tools.join(", ")}
+    </span>
+  </div>
+{/snippet}
+
+{#snippet activeCard(agent: AgentDefinition)}
+  <button
+    class="lda-agent-card"
+    class:selected={agent.name === value}
+    use:clickHandler={() => selectAgent(agent)}
+  >
+    <div class="lda-agent-card-header">
+      <div class="lda-agent-name-group">
+        <span class="lda-agent-card-name">{agent.name}</span>
+        {@render defaultBadge(agent)}
+      </div>
+      {#if agent.name === value}
+        <div class="lda-agent-selected-indicator">Selected</div>
+      {/if}
+    </div>
+    {@render cardBody(agent)}
+  </button>
+{/snippet}
+
+{#snippet disabledCard(agent: AgentDefinition)}
+  <div class="lda-agent-card disabled" title="Agent is disabled">
+    <div class="lda-agent-card-header">
+      <div class="lda-agent-name-group">
+        <span class="lda-agent-card-name">{agent.name}</span>
+        {@render defaultBadge(agent)}
+      </div>
+      <span class="lda-agent-status-badge">Disabled</span>
+    </div>
+    {@render cardBody(agent)}
+  </div>
+{/snippet}
+
+{#snippet modalContent()}
+  <div class="lda-agent-list-large">
+    {#if enabledAgents.length > 0}
+      <div class="lda-agent-section-title">Active Agents</div>
+      {#each enabledAgents as agent}
+        {@render activeCard(agent)}
+      {/each}
+    {/if}
+
+    {#if disabledAgents.length > 0}
+      {#if enabledAgents.length > 0}
+        <div class="lda-divider"></div>
+      {/if}
+
+      <div class="lda-agent-section-title disabled">Disabled</div>
+      {#each disabledAgents as agent}
+        {@render disabledCard(agent)}
+      {/each}
+    {/if}
+    {#if agents.length === 0}
+      <div class="lda-no-agents-large">
+        No agents found. Check your Logseq graph for agent configurations.
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 <div class="lda-agent-selector">
   <button
     bind:this={triggerRef}
@@ -198,118 +305,14 @@ onDestroy(() => {
         </button>
       </div>
 
-      <div class="lda-popover-list">
-        {#each popoverAgents as agent}
-          <button
-            class="lda-agent-item compact"
-            class:selected={agent.name === value}
-            class:is-default={agent.isDefault}
-            use:genericClick={() => selectAgent(agent)}
-            title={agent.name}
-          >
-            <div class="lda-agent-item-content">
-              <span class="lda-agent-item-name">{agent.name}</span>
-              {#if agent.isDefault}
-                <span class="lda-agent-badge">default</span>
-              {/if}
-            </div>
-            {#if agent.name === value}
-              <svg
-                class="lda-check"
-                xmlns="http://www.w3.org/2000/svg"
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="3"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <polyline points="20 6 9 17 4 12"></polyline>
-              </svg>
-            {/if}
-          </button>
-        {/each}
-        {#if popoverAgents.length === 0}
-          <div class="lda-no-agents">No active agents</div>
-        {/if}
-      </div>
+      {@render popoverList()}
     </div>
   {/if}
 </div>
 
 <!-- Full Screen Modal -->
 <ChatModal title="Select AI Agent" isOpen={isModalOpen} onClose={() => (isModalOpen = false)}>
-  <!-- Snippet for Modal Content -->
-  <div class="lda-agent-list-large">
-    <!-- Enabled Agents Section -->
-    {#if enabledAgents.length > 0}
-      <div class="lda-agent-section-title">Active Agents</div>
-      {#each enabledAgents as agent}
-        <button
-          class="lda-agent-card"
-          class:selected={agent.name === value}
-          use:clickHandler={() => selectAgent(agent)}
-        >
-          <div class="lda-agent-card-header">
-            <div class="lda-agent-name-group">
-              <span class="lda-agent-card-name">{agent.name}</span>
-              {#if agent.isDefault}
-                <span class="lda-agent-badge">default</span>
-              {/if}
-            </div>
-            {#if agent.name === value}
-              <div class="lda-agent-selected-indicator">Selected</div>
-            {/if}
-          </div>
-          {#if agent.description}
-            <p class="lda-agent-card-desc">{agent.description}</p>
-          {/if}
-          <div class="lda-agent-card-meta">
-            <span class="lda-tools-info">
-              Tools: {agent.tools.join(", ")}
-            </span>
-          </div>
-        </button>
-      {/each}
-    {/if}
-
-    <!-- Disabled Agents Section -->
-    {#if disabledAgents.length > 0}
-      {#if enabledAgents.length > 0}
-        <div class="lda-divider"></div>
-      {/if}
-
-      <div class="lda-agent-section-title disabled">Disabled</div>
-      {#each disabledAgents as agent}
-        <div class="lda-agent-card disabled" title="Agent is disabled">
-          <div class="lda-agent-card-header">
-            <div class="lda-agent-name-group">
-              <span class="lda-agent-card-name">{agent.name}</span>
-              {#if agent.isDefault}
-                <span class="lda-agent-badge">default</span>
-              {/if}
-            </div>
-            <span class="lda-agent-status-badge">Disabled</span>
-          </div>
-          {#if agent.description}
-            <p class="lda-agent-card-desc">{agent.description}</p>
-          {/if}
-          <div class="lda-agent-card-meta">
-            <span class="lda-tools-info">
-              Tools: {agent.tools.join(", ")}
-            </span>
-          </div>
-        </div>
-      {/each}
-    {/if}
-    {#if agents.length === 0}
-      <div class="lda-no-agents-large">
-        No agents found. Check your Logseq graph for agent configurations.
-      </div>
-    {/if}
-  </div>
+  {@render modalContent()}
 </ChatModal>
 
 <style>

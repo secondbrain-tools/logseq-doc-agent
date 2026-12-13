@@ -13,6 +13,23 @@ import type { ChatPrompt } from "../../../domain/chat/prompt";
 import { autoresize, clickAction, clickHandler } from "../../util/actions";
 import { ICONS } from "../../icons";
 import { applyPromptSelection, applyContextSelection } from "../../util/textarea-text-utils";
+import {
+  computePickerPosition,
+  isPageKey,
+  readCssNumber,
+  resolveBracketTrigger,
+  resolveContextFilterUpdate,
+  resolveKeyAction,
+  resolvePageScroll,
+  resolvePromptFilterUpdate,
+  resolveSlashTrigger,
+  shouldStopKeyPropagation,
+  tryRestoreSelection,
+  CONTEXT_TRIGGERS,
+  type ContextFilterUpdate,
+  type KeyAction,
+  type PromptFilterUpdate,
+} from "./chat-input-area.utils";
 
 interface ActiveContext {
   item: ContextItem;
@@ -129,40 +146,26 @@ $effect(() => {
   const el = expandedTextareaElement;
   const targetWin = el.ownerDocument.defaultView ?? window;
 
-  function charOffsetAtLineStart(text: string, lineIndex: number): number {
-    const lines = text.split("\n");
-    if (lineIndex <= 0) return 0;
-    return lines.slice(0, lineIndex).join("\n").length;
-  }
-
   const handler = (e: KeyboardEvent) => {
-    if (e.key !== "PageUp" && e.key !== "PageDown") return;
-    if (el.ownerDocument.activeElement !== el) return;
+    if (!isPageKey(e) || el.ownerDocument.activeElement !== el) return;
 
     e.preventDefault();
     e.stopPropagation();
 
-    const text = el.value;
-    const lines = text.split("\n");
-    const lineCount = lines.length;
     const style = targetWin.getComputedStyle(el);
-    const lineHeight = parseFloat(style.lineHeight) || 24;
-    const linesPerPage = Math.max(1, Math.floor(el.clientHeight / lineHeight));
+    const lineHeight = readCssNumber(style, "lineHeight", 24);
+    const { scrollTop, selectionOffset } = resolvePageScroll(
+      el.value,
+      el.selectionStart,
+      el.scrollTop,
+      el.clientHeight,
+      el.scrollHeight,
+      lineHeight,
+      e.key === "PageDown" ? "down" : "up",
+    );
 
-    const cursor = el.selectionStart;
-    const lineIndex = text.substring(0, cursor).split("\n").length - 1;
-
-    if (e.key === "PageDown") {
-      el.scrollTop = Math.min(el.scrollTop + el.clientHeight, el.scrollHeight - el.clientHeight);
-      const newLine = Math.min(lineIndex + linesPerPage, lineCount - 1);
-      const newOffset = charOffsetAtLineStart(text, newLine);
-      el.setSelectionRange(newOffset, newOffset);
-    } else {
-      el.scrollTop = Math.max(el.scrollTop - el.clientHeight, 0);
-      const newLine = Math.max(lineIndex - linesPerPage, 0);
-      const newOffset = charOffsetAtLineStart(text, newLine);
-      el.setSelectionRange(newOffset, newOffset);
-    }
+    el.scrollTop = scrollTop;
+    el.setSelectionRange(selectionOffset, selectionOffset);
   };
 
   targetWin.addEventListener("keydown", handler, true);
@@ -183,61 +186,36 @@ function updatePopoverPosition() {
   const lineNum = lines.length - 1;
   const colNum = lines[lines.length - 1].length;
 
-  const style = window.getComputedStyle(el);
-  const lineHeight = parseFloat(style.lineHeight) || 24;
-  const paddingTop = parseFloat(style.paddingTop) || 8;
-  const paddingLeft = parseFloat(style.paddingLeft) || 8;
-  // Rough char width for proportional fonts: 55% of font size
-  const charWidth = (parseFloat(style.fontSize) || 16) * 0.55;
-
-  const rawTop = paddingTop + lineNum * lineHeight - el.scrollTop + lineHeight + 16;
-  const rawLeft = paddingLeft + colNum * charWidth - el.scrollLeft;
-
-  pickerPos = {
-    top: Math.max(0, Math.min(rawTop, el.clientHeight - 250)),
-    left: Math.max(0, Math.min(rawLeft, el.clientWidth - 260)),
-  };
+  pickerPos = computePickerPosition(window.getComputedStyle(el), el, lineNum, colNum);
 }
 
 // --- Input Handling ---
 function handleInput() {
-  if (isPromptPickerOpen) {
-    const lastSlash = inputText.lastIndexOf("/");
-    const cursor = getActiveTextarea()?.selectionStart || inputText.length;
+  const cursor = getActiveTextarea()?.selectionStart || inputText.length;
 
-    if (lastSlash !== -1 && cursor > lastSlash) {
-      const checkString = inputText.substring(lastSlash + 1, cursor);
-      if (checkString.includes(" ")) {
-        isPromptPickerOpen = false;
-      } else {
-        promptFilter = checkString;
-        if (isExpanded) updatePopoverPosition();
-      }
-    } else {
-      isPromptPickerOpen = false;
-    }
-  }
-
+  if (isPromptPickerOpen) applyPromptFilterUpdate(resolvePromptFilterUpdate(inputText, cursor));
   if (isContextPickerOpen) {
-    const trigger = contextPickerMode === "page" ? "[[" : "((";
-    const lastTrigger = inputText.lastIndexOf(trigger);
-    const cursor = getActiveTextarea()?.selectionStart || inputText.length;
-
-    if (lastTrigger !== -1 && cursor > lastTrigger + 1) {
-      const filter = inputText.substring(lastTrigger + 2, cursor);
-      const closingTrigger = contextPickerMode === "page" ? "]]" : "))";
-
-      if (filter.includes(closingTrigger)) {
-        isContextPickerOpen = false;
-      } else {
-        contextPickerFilter = filter;
-        if (isExpanded) updatePopoverPosition();
-        debounceContextSearch(filter, contextPickerMode);
-      }
-    } else {
-      isContextPickerOpen = false;
-    }
+    applyContextFilterUpdate(resolveContextFilterUpdate(inputText, cursor, contextPickerMode));
   }
+}
+
+function applyPromptFilterUpdate(update: PromptFilterUpdate) {
+  if (update.action === "close") {
+    isPromptPickerOpen = false;
+    return;
+  }
+  promptFilter = update.filter;
+  if (isExpanded) updatePopoverPosition();
+}
+
+function applyContextFilterUpdate(update: ContextFilterUpdate) {
+  if (update.action === "close") {
+    isContextPickerOpen = false;
+    return;
+  }
+  contextPickerFilter = update.filter;
+  if (isExpanded) updatePopoverPosition();
+  debounceContextSearch(update.filter, contextPickerMode);
 }
 
 function debounceContextSearch(query: string, mode: "page" | "block") {
@@ -263,17 +241,6 @@ function debounceContextSearch(query: string, mode: "page" | "block") {
 }
 
 // --- Keyboard Handling ---
-const NAV_KEYS = [
-  "ArrowUp",
-  "ArrowDown",
-  "ArrowLeft",
-  "ArrowRight",
-  "Backspace",
-  "Delete",
-  "PageUp",
-  "PageDown",
-];
-
 function handleKeydown(e: KeyboardEvent) {
   // Delegate to the active picker overlay first
   const activePickerRef = isExpanded ? expandedPickerRef : inlinePickerRef;
@@ -282,38 +249,41 @@ function handleKeydown(e: KeyboardEvent) {
     return;
   }
 
-  if (e.key === "/") handleSlashKey(e);
-  else if (e.key === "[" || e.key === "(") handleBracketKey(e);
+  const action = resolveKeyAction(e, isExpanded);
+  applyTextTriggerAction(e, action);
+  applyCommandAction(e, action);
+}
 
-  // Stop Logseq from hijacking navigation keys
-  if (NAV_KEYS.includes(e.key)) e.stopPropagation();
+function applyTextTriggerAction(e: KeyboardEvent, action: KeyAction | null) {
+  if (action === "slash") handleSlashKey(e);
+  else if (action === "bracket") handleBracketKey(e);
 
-  // Prevent Space from bubbling to ChatModal backdrop (which would close it)
-  if (e.key === " ") e.stopPropagation();
+  // Stop Logseq from hijacking navigation keys, and Space from bubbling to
+  // the ChatModal backdrop (which would close it)
+  if (shouldStopKeyPropagation(e.key)) e.stopPropagation();
+}
 
-  // Ctrl/Cmd+F: search (expanded only)
-  if ((e.ctrlKey || e.metaKey) && e.key === "f" && isExpanded) {
+function applyCommandAction(e: KeyboardEvent, action: KeyAction | null) {
+  if (action === "search") {
+    // Ctrl/Cmd+F: search (expanded only)
     e.preventDefault();
     e.stopPropagation();
     searchRef?.toggle();
-    return;
-  }
-
-  // Alt+Arrow: toggle expand
-  if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+  } else if (action === "expand") {
+    // Alt+Arrow: toggle expand
     e.preventDefault();
     e.stopPropagation();
     void toggleExpand();
-    return;
+  } else if (action === "escape") {
+    handleEscapeKey(e);
+  } else if (action === "enter") {
+    handleEnterKey(e);
   }
-
-  if (e.key === "Escape") handleEscapeKey(e);
-  if (e.key === "Enter") handleEnterKey(e);
 }
 
 function handleSlashKey(e: KeyboardEvent) {
   const start = getActiveTextarea()?.selectionStart ?? 0;
-  if (start === 0 || inputText[start - 1] === " " || inputText[start - 1] === "\n") {
+  if (resolveSlashTrigger(inputText, start)) {
     isPromptPickerOpen = true;
     promptFilter = "";
     if (isExpanded) updatePopoverPosition();
@@ -323,15 +293,14 @@ function handleSlashKey(e: KeyboardEvent) {
 
 function handleBracketKey(e: KeyboardEvent) {
   const start = getActiveTextarea()?.selectionStart ?? 0;
-  if (start > 0 && inputText[start - 1] === e.key) {
-    if (start === 1 || inputText[start - 2] === " " || inputText[start - 2] === "\n") {
-      isContextPickerOpen = true;
-      contextPickerMode = e.key === "[" ? "page" : "block";
-      contextPickerFilter = "";
-      contextPickerItems = [];
-      if (isExpanded) updatePopoverPosition();
-      debounceContextSearch("", contextPickerMode);
-    }
+  const mode = resolveBracketTrigger(inputText, e.key, start);
+  if (mode) {
+    isContextPickerOpen = true;
+    contextPickerMode = mode;
+    contextPickerFilter = "";
+    contextPickerItems = [];
+    if (isExpanded) updatePopoverPosition();
+    debounceContextSearch("", mode);
   }
 }
 
@@ -384,8 +353,7 @@ function selectContextItem(item: ContextItem) {
   onAddManualContext(item);
   isContextPickerOpen = false;
 
-  const trigger = contextPickerMode === "page" ? "[[" : "((";
-  const closingTag = contextPickerMode === "page" ? "]]" : "))";
+  const { open: trigger, close: closingTag } = CONTEXT_TRIGGERS[contextPickerMode];
   const identifier = contextPickerMode === "page" ? item.name : item.id;
 
   const { text, cursorPos } = applyContextSelection(
@@ -432,13 +400,7 @@ async function toggleExpand() {
     const target = getActiveTextarea();
     if (target) {
       target.focus();
-      if (typeof start === "number" && typeof end === "number") {
-        try {
-          target.setSelectionRange(start, end);
-        } catch (err) {
-          console.warn("[UI] Failed to restore selection range", err);
-        }
-      }
+      tryRestoreSelection(target, start, end);
     }
   } catch (e) {
     console.error("[UI] Error in toggleExpand:", e);
@@ -452,202 +414,170 @@ const menuIcons = {
   brainMedium: `<div style="transform: scale(1.0); color: var(--ls-link-text-color, #106ba3);">${ICONS.brain}</div>`,
   brainLarge: `<div style="transform: scale(1.2); color: var(--ls-link-text-color, #106ba3);">${ICONS.brain}</div>`,
 };
+
+// Reasoning effort → rendered values (lookup keeps the markup branch-free)
+const REASONING_OPACITY: Record<"none" | "low" | "medium" | "high", string> = {
+  none: "0.5",
+  low: "0.7",
+  medium: "0.85",
+  high: "1",
+};
+const REASONING_SCALE: Record<"none" | "low" | "medium" | "high", number> = {
+  none: 1,
+  low: 0.8,
+  medium: 1,
+  high: 1.2,
+};
 </script>
 
-<div class="lda-chat-input-area">
+{#snippet promptTag(promptName: string)}
+  <div class="lda-context-tag" style="border-color: var(--ls-link-text-color);">
+    <span class="lda-context-icon" style="color: var(--ls-link-text-color);">✨</span>
+    <span class="lda-context-name">{promptName}</span>
+    <button class="lda-context-remove" use:clickAction={() => removePrompt(promptName)}>
+      ×
+    </button>
+  </div>
+{/snippet}
+
+{#snippet contextTag(ctx: ActiveContext)}
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    class="lda-context-tag {ctx.isActive ? '' : 'lda-context-tag-inactive'}"
+    use:clickAction={() => onToggleContext(ctx.item.id)}
+    title={ctx.isActive ? "Uncheck to disable" : "Check to enable"}
+  >
+    <span class="lda-context-icon">{ctx.isActive ? "☑️" : "⬜"}</span>
+    <span class="lda-context-name">{ctx.item.name}</span>
+
+    {#if !ctx.isAuto}
+      <button class="lda-context-remove" use:clickAction={() => onRemoveContext(ctx.item.id)}>
+        ×
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet contextBar()}
   {#if activeContexts.length > 0 || selectedPrompts.length > 0}
     <div class="lda-context-bar">
       {#each selectedPrompts as promptName (promptName)}
-        <div class="lda-context-tag" style="border-color: var(--ls-link-text-color);">
-          <span class="lda-context-icon" style="color: var(--ls-link-text-color);">✨</span>
-          <span class="lda-context-name">{promptName}</span>
-          <button class="lda-context-remove" use:clickAction={() => removePrompt(promptName)}>
-            ×
-          </button>
-        </div>
+        {@render promptTag(promptName)}
       {/each}
 
       {#each activeContexts as ctx (ctx.item.id)}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="lda-context-tag {ctx.isActive ? '' : 'lda-context-tag-inactive'}"
-          use:clickAction={() => onToggleContext(ctx.item.id)}
-          title={ctx.isActive ? "Uncheck to disable" : "Check to enable"}
-        >
-          <span class="lda-context-icon">{ctx.isActive ? "☑️" : "⬜"}</span>
-          <span class="lda-context-name">{ctx.item.name}</span>
-
-          {#if !ctx.isAuto}
-            <button class="lda-context-remove" use:clickAction={() => onRemoveContext(ctx.item.id)}>
-              ×
-            </button>
-          {/if}
-        </div>
+        {@render contextTag(ctx)}
       {/each}
     </div>
   {/if}
+{/snippet}
 
-  <div style="position: relative; width: 100%;">
-    <PickerOverlay
-      bind:this={inlinePickerRef}
-      isPromptPickerOpen={isPromptPickerOpen && !isExpanded}
-      isContextPickerOpen={isContextPickerOpen && !isExpanded}
-      {availablePrompts}
-      {promptFilter}
-      {contextPickerMode}
-      {contextPickerItems}
-      {contextPickerFilter}
-      positioning="inline"
-      onSelectPrompt={selectPrompt}
-      onSelectContext={selectContextItem}
-      onClosePromptPicker={() => (isPromptPickerOpen = false)}
-      onCloseContextPicker={() => (isContextPickerOpen = false)}
-    />
-    <textarea
-      class="lda-chat-textarea"
-      rows="1"
-      placeholder="Ask anything..."
-      bind:value={inputText}
-      bind:this={textareaElement}
-      onkeydown={handleKeydown}
-      oninput={handleInput}
-      use:autoresize={inputText}
-      onmaxedout={(e) => {
-        isMaxedOut = e.detail;
-      }}
-    ></textarea>
+{#snippet inlinePicker()}
+  <PickerOverlay
+    bind:this={inlinePickerRef}
+    isPromptPickerOpen={isPromptPickerOpen && !isExpanded}
+    isContextPickerOpen={isContextPickerOpen && !isExpanded}
+    {availablePrompts}
+    {promptFilter}
+    {contextPickerMode}
+    {contextPickerItems}
+    {contextPickerFilter}
+    positioning="inline"
+    onSelectPrompt={selectPrompt}
+    onSelectContext={selectContextItem}
+    onClosePromptPicker={() => (isPromptPickerOpen = false)}
+    onCloseContextPicker={() => (isContextPickerOpen = false)}
+  />
+{/snippet}
 
-    {#if isMaxedOut}
-      <button
-        class="lda-maximize-btn"
-        use:clickHandler={() => void toggleExpand()}
-        title="Maximize Input"
-      >
-        {@html ICONS.maximizeInput}
-      </button>
-    {/if}
-  </div>
-
-  <div class="lda-chat-footer">
-    <!-- Add Context Button -->
-    <div class="relative">
-      <button
-        class="lda-btn-icon"
-        title="Add Context"
-        use:clickAction={() => (isContextMenuOpen = !isContextMenuOpen)}
-      >
-        {@html ICONS.contextAdd}
-      </button>
-      {#if isContextMenuOpen}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="lda-context-menu-backdrop"
-          use:clickAction={() => (isContextMenuOpen = false)}
-        ></div>
-        <div class="lda-context-menu-popover">
-          <button
-            class="lda-context-menu-item"
-            use:clickAction={() => {
-              onAddContext();
-              isContextMenuOpen = false;
-            }}
-          >
-            <span>📄</span> Current Page
-          </button>
-        </div>
-      {/if}
-    </div>
-
-    <!-- Agent Selection -->
-    {#if agents && agents.length > 0 && selectedAgent}
-      <AgentSelector
-        {agents}
-        value={selectedAgent}
-        onChange={(agent) => {
-          if (agent) onAgentChange(agent.name);
-        }}
-        onOpen={onAgentListOpen}
-      />
-    {/if}
-
-    <!-- Model Selection -->
-    <ModelSelector
-      bind:value={selectedModel}
-      bind:providerId={selectedProviderId}
-      groups={modelGroups}
-      onChange={onModelChange}
-    />
-
-    {#if currentModelSupportsReasoning}
-      <button
-        class="lda-btn-icon ml-1"
-        title={`Reasoning Effort: ${reasoningEffort}`}
-        use:clickAction={openReasoningMenu}
-        style="color: var(--ls-link-text-color, #106ba3); opacity: {reasoningEffort === 'none'
-          ? '0.5'
-          : reasoningEffort === 'low'
-            ? '0.7'
-            : reasoningEffort === 'medium'
-              ? '0.85'
-              : '1'}; transition: opacity 0.2s, transform 0.2s;"
-      >
-        {#if reasoningEffort === "none"}
-          {@html ICONS.dash}
-        {:else}
-          <div
-            style="transform: scale({reasoningEffort === 'low'
-              ? 0.8
-              : reasoningEffort === 'medium'
-                ? 1.0
-                : 1.2}); display: flex; align-items: center; justify-content: center;"
-          >
-            {@html ICONS.brain}
-          </div>
-        {/if}
-      </button>
-    {/if}
-
-    <div class="lda-spacer"></div>
-
-    <!-- Send / Stop Button -->
-    {#if isLoading}
-      <button
-        class="lda-btn-primary lda-stop-btn"
-        use:clickHandler={() => onStop?.()}
-        title="Stop Generation"
-      >
-        <svg
-          xmlns="http://www.w3.org/2000/svg"
-          width="15"
-          height="15"
-          viewBox="0 0 24 24"
-          fill="currentColor"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
+{#snippet addContextButton()}
+  <!-- Add Context Button -->
+  <div class="relative">
+    <button
+      class="lda-btn-icon"
+      title="Add Context"
+      use:clickAction={() => (isContextMenuOpen = !isContextMenuOpen)}
+    >
+      {@html ICONS.contextAdd}
+    </button>
+    {#if isContextMenuOpen}
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div
+        class="lda-context-menu-backdrop"
+        use:clickAction={() => (isContextMenuOpen = false)}
+      ></div>
+      <div class="lda-context-menu-popover">
+        <button
+          class="lda-context-menu-item"
+          use:clickAction={() => {
+            onAddContext();
+            isContextMenuOpen = false;
+          }}
         >
-          <rect x="6" y="6" width="12" height="12" rx="2" ry="2" />
-        </svg>
-      </button>
-    {:else}
-      <button
-        class="lda-btn-primary"
-        use:clickHandler={onSendMessage}
-        title="Send"
-        disabled={!inputText.trim()}
-        style={!inputText.trim() ? "opacity: 0.5; cursor: default;" : ""}
-      >
-        {@html ICONS.send}
-      </button>
+          <span>📄</span> Current Page
+        </button>
+      </div>
     {/if}
   </div>
-</div>
+{/snippet}
 
-<!-- Reasoning Menu -->
-{#if reasoningMenu.visible}
+{#snippet reasoningButton()}
+  <button
+    class="lda-btn-icon ml-1"
+    title={`Reasoning Effort: ${reasoningEffort}`}
+    use:clickAction={openReasoningMenu}
+    style="color: var(--ls-link-text-color, #106ba3); opacity: {REASONING_OPACITY[reasoningEffort]}; transition: opacity 0.2s, transform 0.2s;"
+  >
+    {#if reasoningEffort === "none"}
+      {@html ICONS.dash}
+    {:else}
+      <div
+        style="transform: scale({REASONING_SCALE[reasoningEffort]}); display: flex; align-items: center; justify-content: center;"
+      >
+        {@html ICONS.brain}
+      </div>
+    {/if}
+  </button>
+{/snippet}
+
+{#snippet sendStopButton()}
+  <!-- Send / Stop Button -->
+  {#if isLoading}
+    <button
+      class="lda-btn-primary lda-stop-btn"
+      use:clickHandler={() => onStop?.()}
+      title="Stop Generation"
+    >
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        width="15"
+        height="15"
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <rect x="6" y="6" width="12" height="12" rx="2" ry="2" />
+      </svg>
+    </button>
+  {:else}
+    <button
+      class="lda-btn-primary"
+      use:clickHandler={onSendMessage}
+      title="Send"
+      disabled={!inputText.trim()}
+      style={!inputText.trim() ? "opacity: 0.5; cursor: default;" : ""}
+    >
+      {@html ICONS.send}
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet reasoningMenuOverlay()}
   <ContextMenu
     x={reasoningMenu.x}
     y={reasoningMenu.y}
@@ -683,10 +613,9 @@ const menuIcons = {
     ]}
     onClose={() => (reasoningMenu.visible = false)}
   />
-{/if}
+{/snippet}
 
-<!-- Expanded Input Modal -->
-{#if isExpanded}
+{#snippet expandedComposer()}
   <ChatModal
     isOpen={isExpanded}
     title="Edit Message"
@@ -741,6 +670,79 @@ const menuIcons = {
       </div>
     </div>
   </ChatModal>
+{/snippet}
+
+<div class="lda-chat-input-area">
+  {@render contextBar()}
+
+  <div style="position: relative; width: 100%;">
+    {@render inlinePicker()}
+    <textarea
+      class="lda-chat-textarea"
+      rows="1"
+      placeholder="Ask anything..."
+      bind:value={inputText}
+      bind:this={textareaElement}
+      onkeydown={handleKeydown}
+      oninput={handleInput}
+      use:autoresize={inputText}
+      onmaxedout={(e) => {
+        isMaxedOut = e.detail;
+      }}
+    ></textarea>
+
+    {#if isMaxedOut}
+      <button
+        class="lda-maximize-btn"
+        use:clickHandler={() => void toggleExpand()}
+        title="Maximize Input"
+      >
+        {@html ICONS.maximizeInput}
+      </button>
+    {/if}
+  </div>
+
+  <div class="lda-chat-footer">
+    {@render addContextButton()}
+
+    <!-- Agent Selection -->
+    {#if agents && agents.length > 0 && selectedAgent}
+      <AgentSelector
+        {agents}
+        value={selectedAgent}
+        onChange={(agent) => {
+          if (agent) onAgentChange(agent.name);
+        }}
+        onOpen={onAgentListOpen}
+      />
+    {/if}
+
+    <!-- Model Selection -->
+    <ModelSelector
+      bind:value={selectedModel}
+      bind:providerId={selectedProviderId}
+      groups={modelGroups}
+      onChange={onModelChange}
+    />
+
+    {#if currentModelSupportsReasoning}
+      {@render reasoningButton()}
+    {/if}
+
+    <div class="lda-spacer"></div>
+
+    {@render sendStopButton()}
+  </div>
+</div>
+
+<!-- Reasoning Menu -->
+{#if reasoningMenu.visible}
+  {@render reasoningMenuOverlay()}
+{/if}
+
+<!-- Expanded Input Modal -->
+{#if isExpanded}
+  {@render expandedComposer()}
 {/if}
 
 <style>

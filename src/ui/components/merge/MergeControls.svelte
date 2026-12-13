@@ -9,7 +9,9 @@ import { filterProperties } from "../../../domain/logseq/properties";
 import type { MergeEntity } from "../../../domain/merge/entity";
 import { Services } from "../../../services";
 import { ICONS } from "../../icons";
-import DiffModal from "./DiffModal.svelte";
+import { handleControlKey } from "./merge-keydown";
+import { applyAccept, getMergeFilterPatterns, type MergeAcceptDetail } from "./merge-accept";
+import { actionHoverProps, type ModifierLike } from "./merge-hover";
 
 let {
   blockUuid,
@@ -39,8 +41,8 @@ let isHovering = false;
 let hoveredAction: "accept" | "revert" | "diff" | null = null;
 let persistTimeout: ReturnType<typeof setTimeout> | null = null;
 
-function hasModifier(e: MouseEvent | KeyboardEvent): boolean {
-  return e.shiftKey || e.ctrlKey || e.metaKey;
+function hasModifier(e: ModifierLike | KeyboardEvent): boolean {
+  return Boolean(e.shiftKey || e.ctrlKey || e.metaKey);
 }
 
 function removeHighlightClasses() {
@@ -50,12 +52,6 @@ function removeHighlightClasses() {
     "lda-merge-type-add",
     "lda-merge-type-delete",
   );
-}
-
-function getMergeFilterPatterns(): string[] {
-  const settings = (logseq.settings as any) || {};
-  const patternsRaw = (settings["mergeFilterPatterns"] as string) || "logseq-doc-agent.*";
-  return patternsRaw.split("\n").filter((s) => s.trim().length > 0);
 }
 
 async function refreshInjection() {
@@ -140,7 +136,7 @@ function handleMouseLeave() {
   }
 }
 
-function handleActionHover(action: "accept" | "revert" | "diff", isEnter: boolean, e?: MouseEvent) {
+function handleActionHover(action: "accept" | "revert" | "diff", isEnter: boolean, e?: ModifierLike) {
   if (!targetElement) return;
   const blockContainer = targetElement.closest(".ls-block");
   if (!blockContainer) return;
@@ -232,54 +228,8 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   const doc = controlsDiv?.ownerDocument || document;
   const activeEl = doc.activeElement as HTMLElement;
 
-  if (controlsDiv && controlsDiv.contains(activeEl)) {
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-
-      const buttons = Array.from(
-        controlsDiv.querySelectorAll("button:not([disabled])"),
-      ) as HTMLButtonElement[];
-      const activeBtn = activeEl.closest("button");
-      const currentIndex = buttons.indexOf(activeBtn as HTMLButtonElement);
-
-      let nextIndex = 0;
-      if (currentIndex !== -1) {
-        if (e.key === "ArrowRight") {
-          nextIndex = (currentIndex + 1) % buttons.length;
-        } else {
-          nextIndex = (currentIndex - 1 + buttons.length) % buttons.length;
-        }
-      }
-
-      buttons[nextIndex]?.focus();
-      return;
-    } else if (e.key === "Enter") {
-      if (activeEl instanceof HTMLButtonElement) {
-        e.preventDefault();
-        e.stopPropagation();
-        e.stopImmediatePropagation();
-
-        const mouseEvent = new MouseEvent("click", {
-          bubbles: true,
-          cancelable: true,
-          view: window,
-          shiftKey: e.shiftKey,
-          ctrlKey: e.ctrlKey,
-          metaKey: e.metaKey,
-          altKey: e.altKey,
-        });
-        activeEl.dispatchEvent(mouseEvent);
-      }
-      return;
-    } else if (e.key === "Escape") {
-      if (activeEl) {
-        activeEl.blur();
-      }
-      return;
-    }
-  }
+  const inControls = controlsDiv != null && controlsDiv.contains(activeEl);
+  if (inControls && handleControlKey(e, controlsDiv, activeEl)) return;
 
   handleKeyChange(e);
 }
@@ -291,30 +241,18 @@ function focusControls() {
   }
 }
 
-async function handleAccept(
-  event?: CustomEvent<{
-    content?: string;
-    treeEdits?: Record<string, string>;
-  }>,
-) {
+async function handleAccept(event?: CustomEvent<MergeAcceptDetail>) {
   removeHighlightClasses();
   showDiffModal = false;
 
   try {
-    if (mergeData && mergeData.type === "delete") {
-      await mergeActionService.acceptDelete(blockUuid as string);
-      await refreshInjection();
-      return;
-    }
-
-    const patterns = getMergeFilterPatterns();
-
-    if (event && event.detail && event.detail.treeEdits) {
-      await mergeActionService.acceptBatchMerge(event.detail.treeEdits, patterns);
-    } else if (event && event.detail && typeof event.detail.content === "string") {
-      await mergeActionService.acceptMerge(blockUuid as string, event.detail.content, patterns);
-    }
-
+    await applyAccept(
+      mergeActionService,
+      blockUuid as string,
+      mergeData,
+      event?.detail,
+      getMergeFilterPatterns(),
+    );
     await refreshInjection();
   } catch (e) {
     console.error("[MergeControls] Failed to accept merge:", e);
@@ -444,10 +382,7 @@ function clickAction(node: HTMLElement, fn: (e: MouseEvent) => void) {
   <button
     class="lda-merge-btn lda-merge-accept"
     use:clickAction={handleQuickAccept}
-    onmouseenter={isIndicator ? null : (e) => handleActionHover("accept", true, e)}
-    onmouseleave={isIndicator ? null : () => handleActionHover("accept", false)}
-    onfocus={isIndicator ? null : (e) => handleActionHover("accept", true, e as any)}
-    onblur={isIndicator ? null : () => handleActionHover("accept", false)}
+    {...actionHoverProps(isIndicator, "accept", handleActionHover)}
     title={isIndicator
       ? "Accept (Preview)"
       : "Accept Merge - Press Shift to also accept all child blocks."}
@@ -458,10 +393,7 @@ function clickAction(node: HTMLElement, fn: (e: MouseEvent) => void) {
     <button
       class="lda-merge-btn lda-merge-diff"
       use:clickAction={handleDiff}
-      onmouseenter={isIndicator ? null : (e) => handleActionHover("diff", true, e)}
-      onmouseleave={isIndicator ? null : () => handleActionHover("diff", false)}
-      onfocus={isIndicator ? null : (e) => handleActionHover("diff", true, e as any)}
-      onblur={isIndicator ? null : () => handleActionHover("diff", false)}
+      {...actionHoverProps(isIndicator, "diff", handleActionHover)}
       title={isIndicator ? "Diff (Preview)" : "Show Diff for this block and its children."}
     >
       <svg
@@ -479,10 +411,7 @@ function clickAction(node: HTMLElement, fn: (e: MouseEvent) => void) {
   <button
     class="lda-merge-btn lda-merge-revert"
     use:clickAction={(e) => handleRevert(e)}
-    onmouseenter={isIndicator ? null : (e) => handleActionHover("revert", true, e)}
-    onmouseleave={isIndicator ? null : () => handleActionHover("revert", false)}
-    onfocus={isIndicator ? null : (e) => handleActionHover("revert", true, e as any)}
-    onblur={isIndicator ? null : () => handleActionHover("revert", false)}
+    {...actionHoverProps(isIndicator, "revert", handleActionHover)}
     title={isIndicator
       ? "Revert (Preview)"
       : "Discard Merge - Press Shift to also revert all child blocks."}
@@ -508,11 +437,14 @@ function clickAction(node: HTMLElement, fn: (e: MouseEvent) => void) {
   {@render ActionButtons(true)}
 </div>
 
-<DiffModal
-  isOpen={showDiffModal}
-  {mergeData}
-  {mergeTree}
-  on:close={() => (showDiffModal = false)}
-  on:accept={handleAccept}
-  on:revert={() => handleRevert()}
-/>
+<!-- Dynamic import breaks the DiffModal <-> InlineDiff <-> MergeControls cycle -->
+{#await import("./DiffModal.svelte") then { default: DiffModal }}
+  <DiffModal
+    isOpen={showDiffModal}
+    {mergeData}
+    {mergeTree}
+    on:close={() => (showDiffModal = false)}
+    on:accept={handleAccept}
+    on:revert={() => handleRevert()}
+  />
+{/await}

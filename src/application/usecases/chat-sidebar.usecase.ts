@@ -1,7 +1,5 @@
 import type { SidebarInjector } from "../ports/sidebar-injector";
-import ChatContainer from "../../ui/components/chat/ChatContainer.svelte";
-import ChatHeaderActions from "../../ui/components/chat/ChatHeaderActions.svelte";
-import type { Message } from "../../domain/chat/types";
+import type { Message, MessagePart } from "../../domain/chat/types";
 import type { IAIService } from "../ports/ai-service";
 import type { ChatlogService } from "../services/chatlog.service";
 import type { ChatlogMetadata } from "../../domain/chatlog/types";
@@ -11,6 +9,28 @@ import type { PromptTemplateService } from "../services/prompt-template.service"
 
 // Rewrite file with STORE approach for reactivity
 import { writable, type Writable, get } from "svelte/store";
+
+/** Shape of one chunk emitted by IAIService.streamAgent (AI SDK stream parts). */
+interface AgentStreamChunk {
+  type?: string;
+  text?: string;
+  textDelta?: string;
+  toolCallId?: string;
+  toolName?: string;
+  args?: unknown;
+  input?: unknown;
+  result?: unknown;
+  output?: unknown;
+  value?: string;
+  error?: unknown;
+}
+
+/** Mutable accumulation state for one agent stream run. */
+interface AgentStreamState {
+  text: string;
+  parts: MessagePart[];
+  aiMsgId: string;
+}
 import { PROVIDERS } from "../../domain/settings/index";
 import { getContextContent } from "../../infra/logseq/context-utils";
 import type { ContextItem } from "../../domain/chat/types";
@@ -107,11 +127,18 @@ export class ChatSidebarUseCase {
     this.sidebarInjector.toggleWindowMaximize(this.TITLE);
   }
 
-  private getSidebarConfig() {
+  // Lazy component loading breaks the services <-> usecase <-> component
+  // import cycle; the chat UI loads on demand when the sidebar opens.
+  private async getSidebarConfig() {
     const toggleMerge = () => {
       this.isMergeOn.update((v) => !v);
       this.updateSidebar();
     };
+
+    const [{ default: ChatContainer }, { default: ChatHeaderActions }] = await Promise.all([
+      import("../../ui/components/chat/ChatContainer.svelte"),
+      import("../../ui/components/chat/ChatHeaderActions.svelte"),
+    ]);
 
     return {
       component: ChatContainer,
@@ -152,7 +179,6 @@ export class ChatSidebarUseCase {
         onClose: () => {
           this.isChatOpen = false;
         },
-        onNewChat: () => this.newChat(),
         onLoadChatlog: (id: string) => this.loadChatlog(id),
         onListChatlogs: () => this.listChatlogs(),
         onDeleteChatlog: (id: string) => this.deleteChatlog(id),
@@ -183,7 +209,7 @@ export class ChatSidebarUseCase {
     };
   }
 
-  openChat(options?: { focus?: boolean }) {
+  async openChat(options?: { focus?: boolean }) {
     if (this.isChatOpen) {
       if (options?.focus) {
         this.focusSignal.update((n) => n + 1);
@@ -208,7 +234,7 @@ export class ChatSidebarUseCase {
       this.messages.set([]);
     }
 
-    const config = this.getSidebarConfig();
+    const config = await this.getSidebarConfig();
     this.sidebarInjector.injectIntoSidebar(
       config.component,
       config.props,
@@ -218,9 +244,9 @@ export class ChatSidebarUseCase {
     );
   }
 
-  private updateSidebar() {
+  private async updateSidebar() {
     if (!this.isChatOpen) return;
-    const config = this.getSidebarConfig();
+    const config = await this.getSidebarConfig();
     this.sidebarInjector.injectIntoSidebar(
       config.component,
       config.props,
@@ -312,24 +338,33 @@ export class ChatSidebarUseCase {
     await this.chatlogService.requestSave(id, msgs, modelId, providerId);
   }
 
+  private async getSystemPromptBase(): Promise<string> {
+    if (!this.promptTemplateService) return "";
+    const sysPrompt = await this.promptTemplateService.getSystemPrompt();
+    return sysPrompt ? sysPrompt.content : "";
+  }
+
+  private defaultAgentContext(systemPrompt: string): AgentContext | undefined {
+    return systemPrompt
+      ? { prompt: systemPrompt, allowedTools: ["*"], agentName: "DocAgent" }
+      : undefined;
+  }
+
+  private mergeAgentPrompt(systemPrompt: string, agent: AgentDefinition): string {
+    if (systemPrompt && agent.prompt) {
+      return `${systemPrompt}\n\n---\n\n${agent.prompt}`;
+    }
+    return agent.prompt || systemPrompt;
+  }
+
   /**
    * Build AgentContext from selected agent name and selected prompts
    */
   private async buildAgentContext(agentName?: string): Promise<AgentContext | undefined> {
-    let systemPrompt = "";
-
-    // 1. Get system prompt
-    if (this.promptTemplateService) {
-      const sysPrompt = await this.promptTemplateService.getSystemPrompt();
-      if (sysPrompt) {
-        systemPrompt += sysPrompt.content;
-      }
-    }
+    const systemPrompt = await this.getSystemPromptBase();
 
     if (!agentName) {
-      return systemPrompt
-        ? { prompt: systemPrompt, allowedTools: ["*"], agentName: "DocAgent" }
-        : undefined;
+      return this.defaultAgentContext(systemPrompt);
     }
 
     const agentList = get(this.agents);
@@ -337,21 +372,12 @@ export class ChatSidebarUseCase {
 
     if (!agent) {
       console.warn(`[ChatSidebarUseCase] Agent not found: ${agentName}`);
-      return systemPrompt
-        ? { prompt: systemPrompt, allowedTools: ["*"], agentName: "DocAgent" }
-        : undefined;
-    }
-
-    // Merge tool-specific prompts if available
-    if (systemPrompt && agent.prompt) {
-      systemPrompt = `${systemPrompt}\n\n---\n\n${agent.prompt}`;
-    } else if (agent.prompt) {
-      systemPrompt = agent.prompt;
+      return this.defaultAgentContext(systemPrompt);
     }
 
     return {
       agentName: agent.name,
-      prompt: systemPrompt,
+      prompt: this.mergeAgentPrompt(systemPrompt, agent),
       allowedTools: agent.tools,
     };
   }
@@ -373,46 +399,62 @@ export class ChatSidebarUseCase {
     this.currentProvider = providerId;
 
     // 0. Inject Context
-    const parts: any[] = [];
-
-    if (contextItems && contextItems.length > 0) {
-      this.isLoading.set(true); // Show loading while fetching context
-      try {
-        for (const item of contextItems) {
-          const content = await getContextContent(item);
-          const formattedText = `\n\n--- Context: ${item.name} ---\n${content}\n---------------------------`;
-
-          parts.push({
-            type: "context",
-            text: formattedText,
-            contextName: item.name,
-            contextContent: content,
-          });
-        }
-      } catch (err) {
-        console.error("Failed to fetch context", err);
-      }
-    }
+    const parts = await this.collectContextParts(contextItems);
 
     // 1. Add User Prompt parts (display-only tags; content goes into prepended text)
+    const prependedPromptsText = await this.appendPromptParts(parts, selectedPrompts);
+
+    const userMessageContent = prependedPromptsText + text;
+
+    this.appendUserMessage(userMessageContent, parts);
+
+    await this.executeAgentStream(modelId, providerId, merge, reasoningEffort, agentName);
+  }
+
+  private async collectContextParts(contextItems?: ContextItem[]): Promise<MessagePart[]> {
+    const parts: MessagePart[] = [];
+    if (!contextItems || contextItems.length === 0) return parts;
+
+    this.isLoading.set(true); // Show loading while fetching context
+    try {
+      for (const item of contextItems) {
+        const content = await getContextContent(item);
+        const formattedText = `\n\n--- Context: ${item.name} ---\n${content}\n---------------------------`;
+
+        parts.push({
+          type: "context",
+          text: formattedText,
+          contextName: item.name,
+          contextContent: content,
+        });
+      }
+    } catch (err) {
+      console.error("Failed to fetch context", err);
+    }
+    return parts;
+  }
+
+  /** Adds display-only prompt tags to `parts`; returns their prepended content text. */
+  private async appendPromptParts(
+    parts: MessagePart[],
+    selectedPrompts?: string[],
+  ): Promise<string> {
+    if (!selectedPrompts || selectedPrompts.length === 0) return "";
+
     let prependedPromptsText = "";
-    if (selectedPrompts && selectedPrompts.length > 0) {
-      for (const pName of selectedPrompts) {
-        parts.push({ type: "prompt", promptName: pName });
-        if (this.promptTemplateService) {
-          const content = await this.promptTemplateService.resolvePromptContent(pName);
-          if (content) {
-            prependedPromptsText += `${content}\n\n`;
-          }
+    for (const pName of selectedPrompts) {
+      parts.push({ type: "prompt", promptName: pName });
+      if (this.promptTemplateService) {
+        const content = await this.promptTemplateService.resolvePromptContent(pName);
+        if (content) {
+          prependedPromptsText += `${content}\n\n`;
         }
       }
     }
+    return prependedPromptsText;
+  }
 
-    let userMessageContent = text;
-    if (prependedPromptsText) {
-      userMessageContent = prependedPromptsText + userMessageContent;
-    }
-
+  private appendUserMessage(userMessageContent: string, parts: MessagePart[]): void {
     // 2. Add User Message
     if (parts.length > 0) {
       parts.push({
@@ -429,8 +471,6 @@ export class ChatSidebarUseCase {
         parts: parts.length > 0 ? parts : undefined,
       },
     ]);
-
-    await this.executeAgentStream(modelId, providerId, merge, reasoningEffort, agentName);
   }
 
   public async continueGeneration() {
@@ -446,6 +486,19 @@ export class ChatSidebarUseCase {
       agentName,
     );
   }
+
+  private readonly agentChunkHandlers: Record<
+    string,
+    (state: AgentStreamState, chunk: AgentStreamChunk) => void
+  > = {
+    "text-delta": (state, chunk) => this.handleTextDelta(state, chunk),
+    "tool-call": (state, chunk) => this.handleToolCall(state, chunk),
+    "tool-result": (state, chunk) => this.handleToolResult(state, chunk),
+    reasoning: (state, chunk) => this.handleReasoningDelta(state, chunk),
+    "reasoning-delta": (state, chunk) => this.handleReasoningDelta(state, chunk),
+    control: (state, chunk) => this.handleControlChunk(state, chunk),
+    error: (state, chunk) => this.handleChunkError(state, chunk),
+  };
 
   private async executeAgentStream(
     modelId: string,
@@ -484,100 +537,138 @@ export class ChatSidebarUseCase {
         this.abortController.signal,
       );
 
-      let currentText = "";
-      let currentParts: any[] = [];
-
-      try {
-        const reader = stream.getReader();
-        while (true) {
-          const { done, value: chunk } = await reader.read();
-          if (done) break;
-
-          const partType = (chunk as any).type;
-
-          if (partType === "text-delta") {
-            this.tryCollapseLastReasoning(currentParts, aiMsgId);
-            const textDelta = (chunk as any).text || (chunk as any).textDelta || "";
-            currentText += textDelta;
-            this.appendPartText(currentParts, "content", textDelta);
-          } else if (partType === "tool-call") {
-            this.tryCollapseLastReasoning(currentParts, aiMsgId);
-            const toolCall = chunk as any;
-            currentParts.push({
-              type: "tool_call",
-              toolCallId: toolCall.toolCallId,
-              toolName: toolCall.toolName,
-              toolArgs: toolCall.args || toolCall.input,
-            });
-          } else if (partType === "tool-result") {
-            const toolResult = chunk as any;
-            currentParts.push({
-              type: "tool_result",
-              toolCallId: toolResult.toolCallId,
-              toolName: toolResult.toolName,
-              toolResult: toolResult.result || toolResult.output,
-            });
-          } else if (partType === "reasoning" || partType === "reasoning-delta") {
-            const reasoningDelta = (chunk as any).textDelta || (chunk as any).text || "";
-            this.appendPartText(currentParts, "reasoning", reasoningDelta);
-          } else if (partType === "control") {
-            if ((chunk as any).value === "max_cycles_reached") {
-              this.showContinueButton.set(true);
-            }
-          } else if (partType === "error") {
-            // AgentRunner encodes errors as explicit chunks so they reliably
-            // reach this loop even in Electron runtimes that don't propagate
-            // controller.error() through for-await.
-            throw (chunk as any).error;
-          }
-
-          this.updateMessages((msgs) =>
-            msgs.map((m) =>
-              m.id === aiMsgId
-                ? {
-                    ...m,
-                    content: currentText,
-                    parts: [...currentParts],
-                  }
-                : m,
-            ),
-          );
-        }
-      } catch (streamError) {
-        if ((streamError as any).name === "AbortError") {
-          console.log("[ChatSidebar] Stream aborted by user");
-        } else {
-          console.error("[ChatSidebar] Error consuming stream:", streamError);
-          throw streamError;
-        }
-      }
+      await this.consumeAgentStream(stream, aiMsgId);
     } catch (error) {
-      if ((error as any).name === "AbortError") {
-        console.log("[ChatSidebar] Generation aborted (catch block)");
-      } else {
-        console.error("[ChatSidebar] Error getting AI response:", error);
-        const displayMessage = normalizeAiErrorMessage(error);
-        this.updateMessages((msgs) =>
-          msgs.map((m) =>
-            m.id === aiMsgId
-              ? {
-                  ...m,
-                  content: `**Error:** ${displayMessage}`,
-                }
-              : m,
-          ),
-        );
-        try {
-          (window as any).logseq?.UI?.showMsg?.(displayMessage, "error");
-        } catch {
-          // showMsg failure must never shadow the original error
-        }
-      }
+      this.handleAgentStreamFailure(error, aiMsgId);
     } finally {
       this.isLoading.set(false);
       this.abortController = null;
       this.requestSave(modelId, providerId);
     }
+  }
+
+  /**
+   * Reads the agent stream to completion, applying each chunk to the live
+   * assistant message. State is re-published after every chunk.
+   */
+  private async consumeAgentStream(stream: ReadableStream<any>, aiMsgId: string) {
+    const state: AgentStreamState = { text: "", parts: [], aiMsgId };
+
+    try {
+      const reader = stream.getReader();
+      while (true) {
+        const { done, value: chunk } = await reader.read();
+        if (done) break;
+
+        this.applyAgentChunk(chunk, state);
+        this.publishAgentMessage(state);
+      }
+    } catch (streamError) {
+      this.handleStreamReadError(streamError);
+    }
+  }
+
+  private applyAgentChunk(chunk: AgentStreamChunk, state: AgentStreamState): void {
+    const handler = this.agentChunkHandlers[chunk.type ?? ""];
+    handler?.(state, chunk);
+  }
+
+  private publishAgentMessage(state: AgentStreamState): void {
+    this.updateMessages((msgs) =>
+      msgs.map((m) =>
+        m.id === state.aiMsgId
+          ? {
+              ...m,
+              content: state.text,
+              parts: [...state.parts],
+            }
+          : m,
+      ),
+    );
+  }
+
+  private handleTextDelta(state: AgentStreamState, chunk: AgentStreamChunk): void {
+    this.tryCollapseLastReasoning(state.parts, state.aiMsgId);
+    const textDelta = chunk.text || chunk.textDelta || "";
+    state.text += textDelta;
+    this.appendPartText(state.parts, "content", textDelta);
+  }
+
+  private handleToolCall(state: AgentStreamState, chunk: AgentStreamChunk): void {
+    this.tryCollapseLastReasoning(state.parts, state.aiMsgId);
+    state.parts.push({
+      type: "tool_call",
+      toolCallId: chunk.toolCallId,
+      toolName: chunk.toolName,
+      toolArgs: chunk.args || chunk.input,
+    });
+  }
+
+  private handleToolResult(state: AgentStreamState, chunk: AgentStreamChunk): void {
+    state.parts.push({
+      type: "tool_result",
+      toolCallId: chunk.toolCallId,
+      toolName: chunk.toolName,
+      toolResult: chunk.result || chunk.output,
+    });
+  }
+
+  private handleReasoningDelta(state: AgentStreamState, chunk: AgentStreamChunk): void {
+    const reasoningDelta = chunk.textDelta || chunk.text || "";
+    this.appendPartText(state.parts, "reasoning", reasoningDelta);
+  }
+
+  private handleControlChunk(_state: AgentStreamState, chunk: AgentStreamChunk): void {
+    if (chunk.value === "max_cycles_reached") {
+      this.showContinueButton.set(true);
+    }
+  }
+
+  private handleChunkError(_state: AgentStreamState, chunk: AgentStreamChunk): void {
+    // AgentRunner encodes errors as explicit chunks so they reliably
+    // reach this loop even in Electron runtimes that don't propagate
+    // controller.error() through for-await.
+    throw chunk.error;
+  }
+
+  private handleStreamReadError(streamError: unknown): void {
+    if (this.isAbortError(streamError)) {
+      console.log("[ChatSidebar] Stream aborted by user");
+      return;
+    }
+    console.error("[ChatSidebar] Error consuming stream:", streamError);
+    throw streamError;
+  }
+
+  private handleAgentStreamFailure(error: unknown, aiMsgId: string): void {
+    if (this.isAbortError(error)) {
+      console.log("[ChatSidebar] Generation aborted (catch block)");
+      return;
+    }
+    console.error("[ChatSidebar] Error getting AI response:", error);
+    const displayMessage = normalizeAiErrorMessage(error);
+    this.updateMessages((msgs) =>
+      msgs.map((m) =>
+        m.id === aiMsgId
+          ? {
+              ...m,
+              content: `**Error:** ${displayMessage}`,
+            }
+          : m,
+      ),
+    );
+    try {
+      (window as any).logseq?.UI?.showMsg?.(displayMessage, "error");
+    } catch {
+      // showMsg failure must never shadow the original error
+    }
+  }
+
+  // DOM AbortError is duck-typed: rejections may be any thrown value.
+  private isAbortError(error: unknown): boolean {
+    return (
+      typeof error === "object" && error !== null && "name" in error && error.name === "AbortError"
+    );
   }
 
   private updateMessages(fn: (msgs: Message[]) => Message[]) {

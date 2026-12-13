@@ -1,7 +1,7 @@
 import { InjectEvaluationsUseCase } from "./application/usecases/inject-evaluations.usecase";
 import { InjectMergesUseCase } from "./application/usecases/inject-merges.usecase";
 import { FrontendComponentInjector, FrontendStyleInjector } from "./infra/frontend";
-import { createLogseqApi, setCurrentLogseqApi, LegacyLogseqApi } from "./infra/logseq";
+import { createLogseqApi, setCurrentLogseqApi } from "./infra/logseq";
 import type { LogseqApi } from "./application/ports/logseq-ports";
 import { ChatSidebarUseCase } from "./application/usecases/chat-sidebar.usecase";
 import { FrontendSidebarInjector } from "./infra/frontend/sidebar-injector";
@@ -36,12 +36,6 @@ export function getHostBody(): HTMLElement {
   return getHostDocument().body;
 }
 
-export const doc =
-  typeof document !== "undefined" || (globalThis as any).parent?.document
-    ? getHostDocument()
-    : (null as unknown as Document);
-export const root = doc?.documentElement as HTMLElement;
-export const body = doc?.body as HTMLElement;
 
 function exposeTestLogseqApi(logseqApi: LogseqApi): void {
   if (typeof window !== "undefined") {
@@ -134,11 +128,9 @@ export class Services {
     this.evidenceHighlightService = new EvidenceHighlightService(textHighlighter);
 
     // Initialize Globals
-    // Note: package.json import handling might need adjustment based on build system
-    // For now, we set a default or expect it to be set during init if needed.
-    // We'll trust the caller to pass it or read it if we can import package.json safely.
     // Replicating previous globals.ts logic:
     this.pluginID = "logseq-doc-agent"; // Fallback or imported
+
   }
 
   /**
@@ -194,11 +186,6 @@ export class Services {
     } catch (error) {
       console.error("[Services] Error initializing agents:", error);
     }
-  }
-
-  // Allow setting ID from outside if needed (e.g. from main)
-  public setPluginId(id: string) {
-    this.pluginID = id;
   }
 
   /**

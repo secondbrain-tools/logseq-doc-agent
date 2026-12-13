@@ -62,7 +62,3 @@ export const DEFAULT_AGENT_NAME = "Default Agent";
 /** Read-only Ask agent name constant */
 export const ASK_AGENT_NAME = "Ask";
 
-/** Tool categories for filtering */
-export const READONLY_TOOLS = ["getLogseqDocument"] as const;
-export const WRITE_TOOLS = ["updateBlock", "addBlock", "deleteBlock", "moveBlock"] as const;
-export const ALL_TOOLS = [...READONLY_TOOLS, ...WRITE_TOOLS] as const;

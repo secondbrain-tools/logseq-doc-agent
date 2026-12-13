@@ -1,16 +1,14 @@
 #!/usr/bin/env node
 
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { spawn } from "node:child_process";
 import extract from "extract-zip";
-import { LOGSEQ_ENVIRONMENTS_DIRNAME } from "./runtime-profile";
 
 export type ChannelName = "legacy" | "db";
 type SupportedPlatform = "linux" | "darwin";
@@ -64,44 +62,22 @@ interface ParsedArgs {
   cacheDir: string;
 }
 
-const DEFAULT_CONFIG_PATH = "./logseq-versions.jsonc";
-
-function parseArgs(argv: string[]): ParsedArgs {
-  const [channelArg, ...rest] = argv;
-
-  if (channelArg !== "legacy" && channelArg !== "db") {
-    throw new Error(`First argument must be "legacy" or "db". Got: ${channelArg ?? "<missing>"}`);
+function requireSupportedPlatform(platform: string): SupportedPlatform {
+  if (platform === "linux" || platform === "darwin") {
+    return platform;
   }
+  throw new Error(
+    `Unsupported platform: ${platform}. This script currently supports linux and darwin.`,
+  );
+}
 
-  let configPath = DEFAULT_CONFIG_PATH;
-  let cacheDir = `./${LOGSEQ_ENVIRONMENTS_DIRNAME}/app`;
-
-  for (let i = 0; i < rest.length; i += 1) {
-    const arg = rest[i];
-    const next = rest[i + 1];
-
-    if (arg === "--config") {
-      if (!next) throw new Error("--config requires a value");
-      configPath = next;
-      i += 1;
-      continue;
-    }
-
-    if (arg === "--cache-dir") {
-      if (!next) throw new Error("--cache-dir requires a value");
-      cacheDir = next;
-      i += 1;
-      continue;
-    }
-
-    throw new Error(`Unknown argument: ${arg}`);
+function requireSupportedArch(arch: string): SupportedArch {
+  if (arch === "x64" || arch === "arm64") {
+    return arch;
   }
-
-  return {
-    channel: channelArg,
-    configPath: path.resolve(configPath),
-    cacheDir: path.resolve(cacheDir),
-  };
+  throw new Error(
+    `Unsupported architecture: ${arch}. This script currently supports x64 and arm64.`,
+  );
 }
 
 function detectTarget(): {
@@ -109,20 +85,8 @@ function detectTarget(): {
   arch: SupportedArch;
   key: PlatformKey;
 } {
-  const platform = os.platform();
-  const arch = os.arch();
-
-  if (platform !== "linux" && platform !== "darwin") {
-    throw new Error(
-      `Unsupported platform: ${platform}. This script currently supports linux and darwin.`,
-    );
-  }
-
-  if (arch !== "x64" && arch !== "arm64") {
-    throw new Error(
-      `Unsupported architecture: ${arch}. This script currently supports x64 and arm64.`,
-    );
-  }
+  const platform = requireSupportedPlatform(os.platform());
+  const arch = requireSupportedArch(os.arch());
 
   return {
     platform,
@@ -136,79 +100,132 @@ async function loadConfig(configPath: string): Promise<SetupConfig> {
   return JSON.parse(stripJsonComments(raw)) as SetupConfig;
 }
 
+interface StripJsonState {
+  result: string;
+  inString: boolean;
+  stringDelimiter: string;
+  escaping: boolean;
+  inLineComment: boolean;
+  inBlockComment: boolean;
+}
+
+/** Consumes one char inside a line comment; ends the comment at a newline. Returns extra advance. */
+function handleLineCommentChar(state: StripJsonState, char: string): number {
+  if (char === "\n") {
+    state.inLineComment = false;
+    state.result += char;
+  }
+  return 0;
+}
+
+/** Consumes one char inside a block comment; ends it at a closing delimiter. Returns extra advance. */
+function handleBlockCommentChar(state: StripJsonState, char: string, next: string): number {
+  if (char === "*" && next === "/") {
+    state.inBlockComment = false;
+    return 1;
+  }
+  return 0;
+}
+
+/** Consumes one char inside a string literal, tracking escapes. Returns extra advance. */
+function handleStringChar(state: StripJsonState, char: string): number {
+  state.result += char;
+  if (state.escaping) {
+    state.escaping = false;
+    return 0;
+  }
+  if (char === "\\") {
+    state.escaping = true;
+    return 0;
+  }
+  if (char === state.stringDelimiter) {
+    state.inString = false;
+    state.stringDelimiter = "";
+  }
+  return 0;
+}
+
+/** Detects the start of a // or /* comment. Returns extra advance, or null when not a comment. */
+function handleCommentStart(state: StripJsonState, char: string, next: string): number | null {
+  if (char !== "/") {
+    return null;
+  }
+  if (next === "/") {
+    state.inLineComment = true;
+    return 1;
+  }
+  if (next === "*") {
+    state.inBlockComment = true;
+    return 1;
+  }
+  return null;
+}
+
+/** Detects the start of a quoted string. Returns extra advance, or null when not a quote. */
+function handleStringStart(state: StripJsonState, char: string): number | null {
+  if (char !== '"' && char !== "'") {
+    return null;
+  }
+  state.inString = true;
+  state.stringDelimiter = char;
+  state.result += char;
+  return 0;
+}
+
+/** Consumes one char outside comments and strings. Returns extra advance. */
+function handlePlainChar(state: StripJsonState, char: string, next: string): number {
+  const commentAdvance = handleCommentStart(state, char, next);
+  if (commentAdvance !== null) {
+    return commentAdvance;
+  }
+  const stringAdvance = handleStringStart(state, char);
+  if (stringAdvance !== null) {
+    return stringAdvance;
+  }
+  state.result += char;
+  return 0;
+}
+
+/** Consumes one char according to the current strip state. Returns extra advance (0 or 1). */
+function stepStripChar(state: StripJsonState, char: string, next: string): number {
+  if (state.inLineComment) {
+    return handleLineCommentChar(state, char);
+  }
+  if (state.inBlockComment) {
+    return handleBlockCommentChar(state, char, next);
+  }
+  if (state.inString) {
+    return handleStringChar(state, char);
+  }
+  return handlePlainChar(state, char, next);
+}
+
 function stripJsonComments(input: string): string {
-  let result = "";
-  let inString = false;
-  let stringDelimiter = "";
-  let escaping = false;
-  let inLineComment = false;
-  let inBlockComment = false;
+  const state: StripJsonState = {
+    result: "",
+    inString: false,
+    stringDelimiter: "",
+    escaping: false,
+    inLineComment: false,
+    inBlockComment: false,
+  };
 
   for (let i = 0; i < input.length; i += 1) {
-    const char = input[i];
-    const next = input[i + 1];
-
-    if (inLineComment) {
-      if (char === "\n") {
-        inLineComment = false;
-        result += char;
-      }
-      continue;
-    }
-
-    if (inBlockComment) {
-      if (char === "*" && next === "/") {
-        inBlockComment = false;
-        i += 1;
-      }
-      continue;
-    }
-
-    if (inString) {
-      result += char;
-      if (escaping) {
-        escaping = false;
-        continue;
-      }
-      if (char === "\\") {
-        escaping = true;
-        continue;
-      }
-      if (char === stringDelimiter) {
-        inString = false;
-        stringDelimiter = "";
-      }
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      inString = true;
-      stringDelimiter = char;
-      result += char;
-      continue;
-    }
-
-    if (char === "/" && next === "/") {
-      inLineComment = true;
-      i += 1;
-      continue;
-    }
-
-    if (char === "/" && next === "*") {
-      inBlockComment = true;
-      i += 1;
-      continue;
-    }
-
-    result += char;
+    i += stepStripChar(state, input[i], input[i + 1]);
   }
 
-  return result;
+  return state.result;
 }
 
 function defaultStrategy(platform: SupportedPlatform): Strategy {
   return platform === "linux" ? "appimage" : "zip";
 }
+
+const DEFAULT_ASSET_NAMES: Record<string, (arch: SupportedArch, tag: string) => string> = {
+  "linux-appimage": (arch, tag) => `Logseq-linux-${arch}-${tag}.AppImage`,
+  "linux-zip": (arch, tag) => `Logseq-linux-${arch}-${tag}.zip`,
+  "darwin-zip": (arch, tag) => `Logseq-darwin-${arch}-${tag}.zip`,
+};
 
 function defaultAssetName(input: {
   platform: SupportedPlatform;
@@ -217,23 +234,19 @@ function defaultAssetName(input: {
   strategy: Strategy;
 }): string {
   const { platform, arch, tag, strategy } = input;
-
-  if (platform === "linux" && strategy === "appimage") {
-    return `Logseq-linux-${arch}-${tag}.AppImage`;
+  const pattern = DEFAULT_ASSET_NAMES[`${platform}-${strategy}`];
+  if (!pattern) {
+    throw new Error(
+      `No default asset pattern for ${platform}/${arch}/${strategy}. Use assetNameOverrides.`,
+    );
   }
-
-  if (platform === "linux" && strategy === "zip") {
-    return `Logseq-linux-${arch}-${tag}.zip`;
-  }
-
-  if (platform === "darwin" && strategy === "zip") {
-    return `Logseq-darwin-${arch}-${tag}.zip`;
-  }
-
-  throw new Error(
-    `No default asset pattern for ${platform}/${arch}/${strategy}. Use assetNameOverrides.`,
-  );
+  return pattern(arch, tag);
 }
+
+const DEFAULT_BINARY_RELATIVE_PATHS: Record<string, (assetName: string) => string> = {
+  "linux-appimage": (assetName) => assetName,
+  "darwin-zip": () => "Logseq.app/Contents/MacOS/Logseq",
+};
 
 function defaultBinaryRelativePath(input: {
   platform: SupportedPlatform;
@@ -241,18 +254,13 @@ function defaultBinaryRelativePath(input: {
   assetName: string;
 }): string {
   const { platform, strategy, assetName } = input;
-
-  if (platform === "linux" && strategy === "appimage") {
-    return assetName;
+  const resolver = DEFAULT_BINARY_RELATIVE_PATHS[`${platform}-${strategy}`];
+  if (!resolver) {
+    throw new Error(
+      `No default binary path for ${platform}/${strategy}. Use binaryRelativePathOverrides.`,
+    );
   }
-
-  if (platform === "darwin" && strategy === "zip") {
-    return "Logseq.app/Contents/MacOS/Logseq";
-  }
-
-  throw new Error(
-    `No default binary path for ${platform}/${strategy}. Use binaryRelativePathOverrides.`,
-  );
+  return resolver(assetName);
 }
 
 async function fileExists(p: string): Promise<boolean> {
@@ -351,25 +359,21 @@ function getArchAliases(arch: SupportedArch) {
   return arch === "x64" ? ["x64", "amd64", "x86_64"] : ["arm64", "aarch64"];
 }
 
+function scoreForAliases(normalizedName: string, aliases: string[], weight: number): number {
+  for (const alias of aliases) {
+    if (normalizedName.includes(alias)) {
+      return weight;
+    }
+  }
+  return 0;
+}
+
 function scoreNameForTarget(name: string, platform: SupportedPlatform, arch: SupportedArch) {
   const normalized = name.toLowerCase();
-  let score = 0;
-
-  for (const alias of getPlatformAliases(platform)) {
-    if (normalized.includes(alias)) {
-      score += 10;
-      break;
-    }
-  }
-
-  for (const alias of getArchAliases(arch)) {
-    if (normalized.includes(alias)) {
-      score += 5;
-      break;
-    }
-  }
-
-  return score;
+  return (
+    scoreForAliases(normalized, getPlatformAliases(platform), 10) +
+    scoreForAliases(normalized, getArchAliases(arch), 5)
+  );
 }
 
 async function findMatchingFiles(
@@ -383,6 +387,74 @@ async function findMatchingFiles(
   return files.filter(predicate);
 }
 
+async function findExplicitOverrideCandidate(
+  rootDir: string,
+  key: PlatformKey,
+  cfg: SharedChannelConfig,
+): Promise<string | null> {
+  const explicitRelativePath = cfg.binaryRelativePathOverrides?.[key];
+  if (!explicitRelativePath) {
+    return null;
+  }
+  const explicitPath = path.join(rootDir, explicitRelativePath);
+  return (await fileExists(explicitPath)) ? explicitPath : null;
+}
+
+async function findLinuxAppImageCandidate(
+  rootDir: string,
+  platform: SupportedPlatform,
+  arch: SupportedArch,
+): Promise<string | null> {
+  const appImages = await findMatchingFiles(rootDir, (filePath) => filePath.endsWith(".AppImage"));
+  if (appImages.length === 0) {
+    return null;
+  }
+  appImages.sort(
+    (a, b) =>
+      scoreNameForTarget(path.basename(b), platform, arch) -
+      scoreNameForTarget(path.basename(a), platform, arch),
+  );
+  return appImages[0];
+}
+
+async function findMacExecutableCandidate(rootDir: string): Promise<string | null> {
+  const macExecutables = await findMatchingFiles(rootDir, (filePath) =>
+    filePath.endsWith(path.join("Logseq.app", "Contents", "MacOS", "Logseq")),
+  );
+  return macExecutables.length > 0 ? macExecutables[0] : null;
+}
+
+async function findPlatformExecutableCandidate(
+  rootDir: string,
+  platform: SupportedPlatform,
+  arch: SupportedArch,
+): Promise<string | null> {
+  if (platform === "linux") {
+    return findLinuxAppImageCandidate(rootDir, platform, arch);
+  }
+  if (platform === "darwin") {
+    return findMacExecutableCandidate(rootDir);
+  }
+  return null;
+}
+
+async function findZipFallbackCandidate(
+  rootDir: string,
+  platform: SupportedPlatform,
+  strategy: Strategy,
+): Promise<string | null> {
+  if (strategy !== "zip") {
+    return null;
+  }
+  const fallbackRelativePath = defaultBinaryRelativePath({
+    platform,
+    strategy,
+    assetName: "artifact.zip",
+  });
+  const fallbackPath = path.join(rootDir, fallbackRelativePath);
+  return (await fileExists(fallbackPath)) ? fallbackPath : null;
+}
+
 async function findExecutableCandidate(input: {
   rootDir: string;
   platform: SupportedPlatform;
@@ -393,50 +465,17 @@ async function findExecutableCandidate(input: {
 }): Promise<string | null> {
   const { rootDir, platform, arch, key, strategy, cfg } = input;
 
-  const explicitRelativePath = cfg.binaryRelativePathOverrides?.[key];
-  if (explicitRelativePath) {
-    const explicitPath = path.join(rootDir, explicitRelativePath);
-    if (await fileExists(explicitPath)) {
-      return explicitPath;
-    }
+  const explicitPath = await findExplicitOverrideCandidate(rootDir, key, cfg);
+  if (explicitPath) {
+    return explicitPath;
   }
 
-  if (platform === "linux") {
-    const appImages = await findMatchingFiles(rootDir, (filePath) =>
-      filePath.endsWith(".AppImage"),
-    );
-    if (appImages.length > 0) {
-      appImages.sort(
-        (a, b) =>
-          scoreNameForTarget(path.basename(b), platform, arch) -
-          scoreNameForTarget(path.basename(a), platform, arch),
-      );
-      return appImages[0];
-    }
+  const platformCandidate = await findPlatformExecutableCandidate(rootDir, platform, arch);
+  if (platformCandidate) {
+    return platformCandidate;
   }
 
-  if (platform === "darwin") {
-    const macExecutables = await findMatchingFiles(rootDir, (filePath) =>
-      filePath.endsWith(path.join("Logseq.app", "Contents", "MacOS", "Logseq")),
-    );
-    if (macExecutables.length > 0) {
-      return macExecutables[0];
-    }
-  }
-
-  if (strategy === "zip") {
-    const fallbackRelativePath = defaultBinaryRelativePath({
-      platform,
-      strategy,
-      assetName: "artifact.zip",
-    });
-    const fallbackPath = path.join(rootDir, fallbackRelativePath);
-    if (await fileExists(fallbackPath)) {
-      return fallbackPath;
-    }
-  }
-
-  return null;
+  return findZipFallbackCandidate(rootDir, platform, strategy);
 }
 
 async function extractZipArchivesUntilExecutable(input: {
@@ -562,6 +601,18 @@ async function fetchWorkflowArtifacts(
   return response.artifacts.filter((artifact) => !artifact.expired);
 }
 
+function findExplicitWorkflowArtifact(input: {
+  artifacts: WorkflowArtifactSummary[];
+  key: PlatformKey;
+  cfg: SharedChannelConfig;
+}): WorkflowArtifactSummary | undefined {
+  const explicitNeedle = input.cfg.workflowArtifactNameIncludesOverrides?.[input.key];
+  if (!explicitNeedle) {
+    return undefined;
+  }
+  return input.artifacts.find((artifact) => artifact.name.includes(explicitNeedle));
+}
+
 function chooseWorkflowArtifact(input: {
   artifacts: WorkflowArtifactSummary[];
   platform: SupportedPlatform;
@@ -571,12 +622,9 @@ function chooseWorkflowArtifact(input: {
 }): WorkflowArtifactSummary {
   const { artifacts, platform, arch, key, cfg } = input;
 
-  const explicitNeedle = cfg.workflowArtifactNameIncludesOverrides?.[key];
-  if (explicitNeedle) {
-    const explicitMatch = artifacts.find((artifact) => artifact.name.includes(explicitNeedle));
-    if (explicitMatch) {
-      return explicitMatch;
-    }
+  const explicitMatch = findExplicitWorkflowArtifact({ artifacts, key, cfg });
+  if (explicitMatch) {
+    return explicitMatch;
   }
 
   const ranked = [...artifacts].sort(
@@ -589,6 +637,148 @@ function chooseWorkflowArtifact(input: {
   }
 
   return best;
+}
+
+function resolveReleaseStrategy(input: {
+  platform: SupportedPlatform;
+  key: PlatformKey;
+  cfg: Pick<SharedChannelConfig, "strategyOverrides">;
+}): Strategy {
+  return input.cfg.strategyOverrides?.[input.key] ?? defaultStrategy(input.platform);
+}
+
+function resolveReleaseAssetName(
+  input: {
+    platform: SupportedPlatform;
+    key: PlatformKey;
+    cfg: SharedChannelConfig & { tag: string };
+  },
+  strategy: Strategy,
+): string {
+  return (
+    input.cfg.assetNameOverrides?.[input.key] ??
+    defaultAssetName({
+      platform: input.platform,
+      arch: input.key.endsWith("arm64") ? "arm64" : "x64",
+      tag: input.cfg.tag,
+      strategy,
+    })
+  );
+}
+
+function resolveReleaseBinaryRelativePath(
+  input: {
+    platform: SupportedPlatform;
+    key: PlatformKey;
+    cfg: Pick<SharedChannelConfig, "binaryRelativePathOverrides">;
+  },
+  strategy: Strategy,
+  assetName: string,
+): string {
+  return (
+    input.cfg.binaryRelativePathOverrides?.[input.key] ??
+    defaultBinaryRelativePath({
+      platform: input.platform,
+      strategy,
+      assetName,
+    })
+  );
+}
+
+function resolveReleaseNames(input: {
+  platform: SupportedPlatform;
+  key: PlatformKey;
+  cfg: SharedChannelConfig & { tag: string };
+}): {
+  strategy: Strategy;
+  assetName: string;
+  binaryRelativePath: string;
+} {
+  const strategy = resolveReleaseStrategy(input);
+  const assetName = resolveReleaseAssetName(input, strategy);
+  const binaryRelativePath = resolveReleaseBinaryRelativePath(input, strategy, assetName);
+  return { strategy, assetName, binaryRelativePath };
+}
+
+async function downloadReleaseAsset(input: {
+  installDir: string;
+  channel: ChannelName;
+  cfg: SharedChannelConfig & { tag: string };
+  assetName: string;
+}): Promise<string> {
+  const { installDir, channel, cfg, assetName } = input;
+  const repo = cfg.repo ?? "logseq/logseq";
+  const assetUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(
+    cfg.tag,
+  )}/${encodeURIComponent(assetName)}`;
+  const downloadedAssetPath = path.join(installDir, assetName);
+
+  if (await fileExists(downloadedAssetPath)) {
+    console.error(`[setup-logseq] using cached asset ${downloadedAssetPath}`);
+    return downloadedAssetPath;
+  }
+
+  console.error(`[setup-logseq] downloading ${channel}:${cfg.tag} -> ${assetName}`);
+  await downloadFile(assetUrl, downloadedAssetPath);
+  return downloadedAssetPath;
+}
+
+async function unpackReleaseAsset(input: {
+  downloadedAssetPath: string;
+  installDir: string;
+  assetName: string;
+  strategy: Strategy;
+}): Promise<void> {
+  if (input.strategy === "zip") {
+    console.error(`[setup-logseq] extracting ${input.assetName}`);
+    await extract(input.downloadedAssetPath, { dir: input.installDir });
+  } else if (input.strategy === "appimage") {
+    await fsp.chmod(input.downloadedAssetPath, 0o755);
+  }
+}
+
+async function verifyInstalledExecutable(executablePath: string, key: PlatformKey): Promise<void> {
+  if (await fileExists(executablePath)) {
+    return;
+  }
+  throw new Error(
+    `Expected executable not found after install: ${executablePath}\n` +
+      `Set binaryRelativePathOverrides.${key} if this release layout differs.`,
+  );
+}
+
+async function resolveCachedReleaseExecutable(input: {
+  executablePath: string;
+  strategy: Strategy;
+  assetName: string;
+  installDir: string;
+  cacheDir: string;
+  channel: ChannelName;
+  key: PlatformKey;
+}): Promise<{
+  executablePath: string;
+  assetName: string;
+  strategy: Strategy;
+  installDir: string;
+} | null> {
+  if (!(await fileExists(input.executablePath))) {
+    return null;
+  }
+  const resolvedExecutablePath =
+    input.strategy === "appimage"
+      ? await materializeAppImageExecutable({
+          appImagePath: input.executablePath,
+          cacheDir: input.cacheDir,
+          channel: input.channel,
+          key: input.key,
+        })
+      : input.executablePath;
+  return {
+    executablePath: resolvedExecutablePath,
+    assetName: input.assetName,
+    strategy: input.strategy,
+    installDir: input.installDir,
+  };
 }
 
 async function ensureExecutable(input: {
@@ -605,70 +795,33 @@ async function ensureExecutable(input: {
   strategy: Strategy;
   installDir: string;
 }> {
-  const { installDir, cacheDir, platform, arch, channel, cfg, key } = input;
-
-  const strategy = cfg.strategyOverrides?.[key] ?? defaultStrategy(platform);
-  const assetName =
-    cfg.assetNameOverrides?.[key] ??
-    defaultAssetName({
-      platform,
-      arch: key.endsWith("arm64") ? "arm64" : "x64",
-      tag: cfg.tag,
-      strategy,
-    });
-
-  const binaryRelativePath =
-    cfg.binaryRelativePathOverrides?.[key] ??
-    defaultBinaryRelativePath({
-      platform,
-      strategy,
-      assetName,
-    });
-
+  const { installDir, cacheDir, platform, channel, key } = input;
+  const { strategy, assetName, binaryRelativePath } = resolveReleaseNames(input);
   const executablePath = path.join(installDir, binaryRelativePath);
 
-  if (await fileExists(executablePath)) {
-    const resolvedExecutablePath =
-      strategy === "appimage"
-        ? await materializeAppImageExecutable({
-            appImagePath: executablePath,
-            cacheDir,
-            channel,
-            key,
-          })
-        : executablePath;
-    return { executablePath: resolvedExecutablePath, assetName, strategy, installDir };
+  const cached = await resolveCachedReleaseExecutable({
+    executablePath,
+    strategy,
+    assetName,
+    installDir,
+    cacheDir,
+    channel,
+    key,
+  });
+  if (cached) {
+    return cached;
   }
 
   await fsp.mkdir(installDir, { recursive: true });
 
-  const repo = cfg.repo ?? "logseq/logseq";
-  const assetUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(
-    cfg.tag,
-  )}/${encodeURIComponent(assetName)}`;
-
-  const downloadedAssetPath = path.join(installDir, assetName);
-
-  if (!(await fileExists(downloadedAssetPath))) {
-    console.error(`[setup-logseq] downloading ${channel}:${cfg.tag} -> ${assetName}`);
-    await downloadFile(assetUrl, downloadedAssetPath);
-  } else {
-    console.error(`[setup-logseq] using cached asset ${downloadedAssetPath}`);
-  }
-
-  if (strategy === "zip") {
-    console.error(`[setup-logseq] extracting ${assetName}`);
-    await extract(downloadedAssetPath, { dir: installDir });
-  } else if (strategy === "appimage") {
-    await fsp.chmod(downloadedAssetPath, 0o755);
-  }
-
-  if (!(await fileExists(executablePath))) {
-    throw new Error(
-      `Expected executable not found after install: ${executablePath}\n` +
-        `Set binaryRelativePathOverrides.${key} if this release layout differs.`,
-    );
-  }
+  const downloadedAssetPath = await downloadReleaseAsset({
+    installDir,
+    channel,
+    cfg: input.cfg,
+    assetName,
+  });
+  await unpackReleaseAsset({ downloadedAssetPath, installDir, assetName, strategy });
+  await verifyInstalledExecutable(executablePath, key);
 
   if (platform === "darwin") {
     await fsp.chmod(executablePath, 0o755).catch(() => {});
@@ -685,6 +838,217 @@ async function ensureExecutable(input: {
       : executablePath;
 
   return { executablePath: resolvedExecutablePath, assetName, strategy, installDir };
+}
+
+/** Materializes AppImage executables into a runnable wrapper; other paths pass through. */
+async function materializeAppImageIfNeeded(input: {
+  executablePath: string;
+  strategy: Strategy;
+  cacheDir: string;
+  channel: ChannelName;
+  key: PlatformKey;
+}): Promise<string> {
+  if (input.strategy !== "appimage" || !input.executablePath.endsWith(".AppImage")) {
+    return input.executablePath;
+  }
+  return materializeAppImageExecutable({
+    appImagePath: input.executablePath,
+    cacheDir: input.cacheDir,
+    channel: input.channel,
+    key: input.key,
+  });
+}
+
+/** Makes the executable bit runnable where the target supports it (linux or macOS app bundle). */
+async function chmodExecutableIfDirect(
+  executablePath: string,
+  platform: SupportedPlatform,
+): Promise<void> {
+  if (platform === "linux" || executablePath.endsWith(path.join("MacOS", "Logseq"))) {
+    await fsp.chmod(executablePath, 0o755).catch(() => {});
+  }
+}
+
+async function resolveCachedWorkflowExecutable(input: {
+  cacheDir: string;
+  platform: SupportedPlatform;
+  arch: SupportedArch;
+  channel: ChannelName;
+  key: PlatformKey;
+  strategy: Strategy;
+  cfg: WorkflowChannelConfig;
+  installDir: string;
+  metadataPath: string;
+}): Promise<string | null> {
+  const cachedExecutablePath = await findExecutableCandidate({
+    rootDir: input.installDir,
+    platform: input.platform,
+    arch: input.arch,
+    key: input.key,
+    strategy: input.strategy,
+    cfg: input.cfg,
+  });
+
+  if (!cachedExecutablePath || !(await fileExists(input.metadataPath))) {
+    return null;
+  }
+
+  return materializeAppImageIfNeeded({
+    executablePath: cachedExecutablePath,
+    strategy: input.strategy,
+    cacheDir: input.cacheDir,
+    channel: input.channel,
+    key: input.key,
+  });
+}
+
+async function findExecutableInWorkflowStage(input: {
+  stageDir: string;
+  platform: SupportedPlatform;
+  arch: SupportedArch;
+  key: PlatformKey;
+  strategy: Strategy;
+  cfg: WorkflowChannelConfig;
+  artifactName: string;
+}): Promise<string> {
+  let executablePath = await findExecutableCandidate({
+    rootDir: input.stageDir,
+    platform: input.platform,
+    arch: input.arch,
+    key: input.key,
+    strategy: input.strategy,
+    cfg: input.cfg,
+  });
+
+  if (!executablePath) {
+    executablePath = await extractZipArchivesUntilExecutable({
+      rootDir: input.stageDir,
+      platform: input.platform,
+      arch: input.arch,
+      key: input.key,
+      strategy: input.strategy,
+      cfg: input.cfg,
+    });
+  }
+
+  if (!executablePath) {
+    throw new Error(
+      `Could not resolve executable from workflow artifact "${input.artifactName}" for ${input.platform}/${input.arch}. ` +
+        `Set workflowArtifactNameIncludesOverrides.${input.key}, assetNameOverrides.${input.key}, or binaryRelativePathOverrides.${input.key} if needed.`,
+    );
+  }
+
+  return executablePath;
+}
+
+async function installWorkflowArtifact(input: {
+  installDir: string;
+  cacheDir: string;
+  platform: SupportedPlatform;
+  arch: SupportedArch;
+  channel: ChannelName;
+  key: PlatformKey;
+  strategy: Strategy;
+  cfg: WorkflowChannelConfig;
+  repo: string;
+  run: WorkflowRunSummary;
+  metadataPath: string;
+}): Promise<{ executablePath: string; artifactName: string }> {
+  await fsp.rm(input.installDir, { recursive: true, force: true });
+  await fsp.mkdir(input.installDir, { recursive: true });
+
+  const artifacts = await fetchWorkflowArtifacts(input.repo, input.run.id);
+  const artifact = chooseWorkflowArtifact({
+    artifacts,
+    platform: input.platform,
+    arch: input.arch,
+    key: input.key,
+    cfg: input.cfg,
+  });
+
+  const workflowArchivePath = path.join(input.installDir, "_workflow-artifact.zip");
+  console.error(
+    `[setup-logseq] downloading workflow artifact ${input.cfg.workflow}#${input.run.id} -> ${artifact.name}`,
+  );
+  await downloadFile(artifact.archive_download_url, workflowArchivePath);
+
+  const stageDir = path.join(input.installDir, "__outer__");
+  await fsp.mkdir(stageDir, { recursive: true });
+  await extract(workflowArchivePath, { dir: stageDir });
+
+  let executablePath = await findExecutableInWorkflowStage({
+    stageDir,
+    platform: input.platform,
+    arch: input.arch,
+    key: input.key,
+    strategy: input.strategy,
+    cfg: input.cfg,
+    artifactName: artifact.name,
+  });
+
+  await chmodExecutableIfDirect(executablePath, input.platform);
+  executablePath = await materializeAppImageIfNeeded({
+    executablePath,
+    strategy: input.strategy,
+    cacheDir: input.cacheDir,
+    channel: input.channel,
+    key: input.key,
+  });
+
+  await fsp.writeFile(
+    input.metadataPath,
+    JSON.stringify(
+      {
+        repo: input.repo,
+        workflow: input.cfg.workflow,
+        runId: input.run.id,
+        headSha: input.run.head_sha,
+        artifactName: artifact.name,
+        runUrl: input.run.html_url,
+        resolvedAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    ),
+  );
+
+  return { executablePath, artifactName: artifact.name };
+}
+
+function workflowResult(input: {
+  executablePath: string;
+  strategy: Strategy;
+  installDir: string;
+  cfg: WorkflowChannelConfig;
+  run: WorkflowRunSummary;
+  artifactName: string;
+}): {
+  executablePath: string;
+  strategy: Strategy;
+  installDir: string;
+  workflow: string;
+  runId: number;
+  headSha: string;
+  artifactName: string;
+  runUrl: string;
+} {
+  return {
+    executablePath: input.executablePath,
+    strategy: input.strategy,
+    installDir: input.installDir,
+    workflow: input.cfg.workflow,
+    runId: input.run.id,
+    headSha: input.run.head_sha,
+    artifactName: input.artifactName,
+    runUrl: input.run.html_url,
+  };
+}
+
+async function resolveWorkflowRun(input: {
+  cfg: WorkflowChannelConfig;
+}): Promise<{ repo: string; run: WorkflowRunSummary }> {
+  const repo = input.cfg.repo ?? "logseq/logseq";
+  return { repo, run: await fetchLatestWorkflowRun(repo, input.cfg.workflow) };
 }
 
 async function ensureWorkflowExecutable(input: {
@@ -704,133 +1068,124 @@ async function ensureWorkflowExecutable(input: {
   artifactName: string;
   runUrl: string;
 }> {
-  const { cacheDir, platform, arch, channel, cfg, key } = input;
-  const repo = cfg.repo ?? "logseq/logseq";
-  const run = await fetchLatestWorkflowRun(repo, cfg.workflow);
+  const { cacheDir, platform, channel, cfg, key } = input;
+  const { repo, run } = await resolveWorkflowRun({ cfg });
   const installDir = path.join(cacheDir, channel, "workflow", cfg.workflow, String(run.id), key);
   const metadataPath = path.join(installDir, ".workflow-run.json");
-  const strategy = cfg.strategyOverrides?.[key] ?? defaultStrategy(platform);
+  const strategy = resolveReleaseStrategy({ platform, key, cfg });
 
-  const cachedExecutablePath = await findExecutableCandidate({
-    rootDir: installDir,
-    platform,
-    arch,
-    key,
-    strategy,
-    cfg,
-  });
-
-  if (cachedExecutablePath && (await fileExists(metadataPath))) {
-    const resolvedExecutablePath =
-      strategy === "appimage" && cachedExecutablePath.endsWith(".AppImage")
-        ? await materializeAppImageExecutable({
-            appImagePath: cachedExecutablePath,
-            cacheDir,
-            channel,
-            key,
-          })
-        : cachedExecutablePath;
-    return {
-      executablePath: resolvedExecutablePath,
-      strategy,
-      installDir,
-      workflow: cfg.workflow,
-      runId: run.id,
-      headSha: run.head_sha,
-      artifactName: "cached",
-      runUrl: run.html_url,
-    };
-  }
-
-  await fsp.rm(installDir, { recursive: true, force: true });
-  await fsp.mkdir(installDir, { recursive: true });
-
-  const artifacts = await fetchWorkflowArtifacts(repo, run.id);
-  const artifact = chooseWorkflowArtifact({
-    artifacts,
-    platform,
-    arch,
-    key,
-    cfg,
-  });
-
-  const workflowArchivePath = path.join(installDir, "_workflow-artifact.zip");
-  console.error(
-    `[setup-logseq] downloading workflow artifact ${cfg.workflow}#${run.id} -> ${artifact.name}`,
-  );
-  await downloadFile(artifact.archive_download_url, workflowArchivePath);
-
-  const stageDir = path.join(installDir, "__outer__");
-  await fsp.mkdir(stageDir, { recursive: true });
-  await extract(workflowArchivePath, { dir: stageDir });
-
-  let executablePath = await findExecutableCandidate({
-    rootDir: stageDir,
-    platform,
-    arch,
-    key,
-    strategy,
-    cfg,
-  });
-
-  if (!executablePath) {
-    executablePath = await extractZipArchivesUntilExecutable({
-      rootDir: stageDir,
-      platform,
-      arch,
-      key,
-      strategy,
-      cfg,
-    });
-  }
-
-  if (!executablePath) {
-    throw new Error(
-      `Could not resolve executable from workflow artifact "${artifact.name}" for ${platform}/${arch}. ` +
-        `Set workflowArtifactNameIncludesOverrides.${key}, assetNameOverrides.${key}, or binaryRelativePathOverrides.${key} if needed.`,
-    );
-  }
-
-  if (platform === "linux" || executablePath.endsWith(path.join("MacOS", "Logseq"))) {
-    await fsp.chmod(executablePath, 0o755).catch(() => {});
-  }
-
-  if (strategy === "appimage" && executablePath.endsWith(".AppImage")) {
-    executablePath = await materializeAppImageExecutable({
-      appImagePath: executablePath,
-      cacheDir,
-      channel,
-      key,
-    });
-  }
-
-  await fsp.writeFile(
-    metadataPath,
-    JSON.stringify(
-      {
-        repo,
-        workflow: cfg.workflow,
-        runId: run.id,
-        headSha: run.head_sha,
-        artifactName: artifact.name,
-        runUrl: run.html_url,
-        resolvedAt: new Date().toISOString(),
-      },
-      null,
-      2,
-    ),
-  );
-
-  return {
-    executablePath,
+  const cachedExecutablePath = await resolveCachedWorkflowExecutable({
+    ...input,
     strategy,
     installDir,
-    workflow: cfg.workflow,
-    runId: run.id,
-    headSha: run.head_sha,
-    artifactName: artifact.name,
-    runUrl: run.html_url,
+    metadataPath,
+  });
+
+  if (cachedExecutablePath) {
+    return workflowResult({
+      executablePath: cachedExecutablePath,
+      strategy,
+      installDir,
+      cfg,
+      run,
+      artifactName: "cached",
+    });
+  }
+
+  const installed = await installWorkflowArtifact({
+    ...input,
+    installDir,
+    strategy,
+    repo,
+    run,
+    metadataPath,
+  });
+
+  return workflowResult({
+    executablePath: installed.executablePath,
+    strategy,
+    installDir,
+    cfg,
+    run,
+    artifactName: installed.artifactName,
+  });
+}
+
+/** Applies the chmod + AppImage materialization steps shared by local candidate paths. */
+async function finalizeLocalExecutable(input: {
+  executablePath: string;
+  strategy: Strategy;
+  cacheDir: string;
+  channel: ChannelName;
+  key: PlatformKey;
+  platform: SupportedPlatform;
+  installDir: string;
+  sourceDirectory: string;
+}): Promise<{
+  executablePath: string;
+  strategy: Strategy;
+  installDir: string;
+  sourceDirectory: string;
+}> {
+  await chmodExecutableIfDirect(input.executablePath, input.platform);
+  return {
+    executablePath: await materializeAppImageIfNeeded({
+      executablePath: input.executablePath,
+      strategy: input.strategy,
+      cacheDir: input.cacheDir,
+      channel: input.channel,
+      key: input.key,
+    }),
+    strategy: input.strategy,
+    installDir: input.installDir,
+    sourceDirectory: input.sourceDirectory,
   };
+}
+
+async function copyLocalZipsToInstallDir(
+  sourceDirectory: string,
+  installDir: string,
+): Promise<void> {
+  const zipCandidates = await findMatchingFiles(sourceDirectory, (filePath) =>
+    filePath.endsWith(".zip"),
+  );
+  for (const zipCandidate of zipCandidates) {
+    await fsp.copyFile(zipCandidate, path.join(installDir, path.basename(zipCandidate)));
+  }
+}
+
+function buildLocalBetaHelpMessage(
+  input: {
+    sourceDirectory: string;
+    platform: SupportedPlatform;
+    key: PlatformKey;
+  },
+  reason: string,
+): string {
+  const platformHint =
+    input.platform === "linux"
+      ? "Logseq-linux-x86_64-*.AppImage"
+      : "Logseq-darwin-*.zip or Logseq.app";
+  return (
+    `${reason}\n` +
+    `Please download the beta for your system from the Logseq GitHub repo and place it under ${input.sourceDirectory}.\n` +
+    `Expected something like "${platformHint}", or provide binaryRelativePathOverrides.${input.key}.`
+  );
+}
+
+async function ensureLocalSourceDir(input: {
+  sourceDirectory: string;
+  help: (reason: string) => string;
+}): Promise<void> {
+  if (await fileExists(input.sourceDirectory)) {
+    return;
+  }
+  await fsp.mkdir(input.sourceDirectory, { recursive: true });
+  throw new Error(
+    input.help(
+      `Configured local binary directory did not exist, so it was created automatically: ${input.sourceDirectory}`,
+    ),
+  );
 }
 
 async function ensureLocalExecutable(input: {
@@ -849,103 +1204,47 @@ async function ensureLocalExecutable(input: {
 }> {
   const { cacheDir, configDir, platform, arch, channel, cfg, key } = input;
   const sourceDirectory = path.resolve(configDir, cfg.directory);
-  const strategy = cfg.strategyOverrides?.[key] ?? defaultStrategy(platform);
+  const strategy = resolveReleaseStrategy({ platform, key, cfg });
   const installDir = path.join(cacheDir, channel, "local", key);
-  const platformHint =
-    platform === "linux" ? "Logseq-linux-x86_64-*.AppImage" : "Logseq-darwin-*.zip or Logseq.app";
+  const help = (reason: string) =>
+    buildLocalBetaHelpMessage({ sourceDirectory, platform, key }, reason);
+  const localSearch = { platform, arch, key, strategy, cfg };
+  const localInstall = {
+    strategy,
+    cacheDir,
+    channel,
+    key,
+    platform,
+    installDir,
+    sourceDirectory,
+  };
 
-  function buildLocalBetaHelpMessage(reason: string) {
-    return (
-      `${reason}\n` +
-      `Please download the beta for your system from the Logseq GitHub repo and place it under ${sourceDirectory}.\n` +
-      `Expected something like "${platformHint}", or provide binaryRelativePathOverrides.${key}.`
-    );
-  }
-
-  if (!(await fileExists(sourceDirectory))) {
-    await fsp.mkdir(sourceDirectory, { recursive: true });
-    throw new Error(
-      buildLocalBetaHelpMessage(
-        `Configured local binary directory did not exist, so it was created automatically: ${sourceDirectory}`,
-      ),
-    );
-  }
+  await ensureLocalSourceDir({ sourceDirectory, help });
 
   const directExecutablePath = await findExecutableCandidate({
     rootDir: sourceDirectory,
-    platform,
-    arch,
-    key,
-    strategy,
-    cfg,
+    ...localSearch,
   });
 
   if (directExecutablePath) {
-    let resolvedExecutablePath = directExecutablePath;
-    if (platform === "linux" || directExecutablePath.endsWith(path.join("MacOS", "Logseq"))) {
-      await fsp.chmod(directExecutablePath, 0o755).catch(() => {});
-    }
-    if (strategy === "appimage" && directExecutablePath.endsWith(".AppImage")) {
-      resolvedExecutablePath = await materializeAppImageExecutable({
-        appImagePath: directExecutablePath,
-        cacheDir,
-        channel,
-        key,
-      });
-    }
-    return {
-      executablePath: resolvedExecutablePath,
-      strategy,
-      installDir,
-      sourceDirectory,
-    };
+    return finalizeLocalExecutable({ ...localInstall, executablePath: directExecutablePath });
   }
 
   await fsp.rm(installDir, { recursive: true, force: true });
   await fsp.mkdir(installDir, { recursive: true });
-
-  const zipCandidates = await findMatchingFiles(sourceDirectory, (filePath) =>
-    filePath.endsWith(".zip"),
-  );
-  for (const zipCandidate of zipCandidates) {
-    const stagedZip = path.join(installDir, path.basename(zipCandidate));
-    await fsp.copyFile(zipCandidate, stagedZip);
-  }
+  await copyLocalZipsToInstallDir(sourceDirectory, installDir);
 
   const extractedExecutablePath = await extractZipArchivesUntilExecutable({
     rootDir: installDir,
-    platform,
-    arch,
-    key,
-    strategy,
-    cfg,
+    ...localSearch,
   });
 
   if (extractedExecutablePath) {
-    let resolvedExecutablePath = extractedExecutablePath;
-    if (platform === "linux" || extractedExecutablePath.endsWith(path.join("MacOS", "Logseq"))) {
-      await fsp.chmod(extractedExecutablePath, 0o755).catch(() => {});
-    }
-    if (strategy === "appimage" && extractedExecutablePath.endsWith(".AppImage")) {
-      resolvedExecutablePath = await materializeAppImageExecutable({
-        appImagePath: extractedExecutablePath,
-        cacheDir,
-        channel,
-        key,
-      });
-    }
-    return {
-      executablePath: resolvedExecutablePath,
-      strategy,
-      installDir,
-      sourceDirectory,
-    };
+    return finalizeLocalExecutable({ ...localInstall, executablePath: extractedExecutablePath });
   }
 
   throw new Error(
-    buildLocalBetaHelpMessage(
-      `No compatible local Logseq binary found in ${sourceDirectory} for ${platform}/${arch}.`,
-    ),
+    help(`No compatible local Logseq binary found in ${sourceDirectory} for ${platform}/${arch}.`),
   );
 }
 
@@ -1033,20 +1332,4 @@ export async function ensureLogseq(args: ParsedArgs): Promise<any> {
     strategy: result.strategy,
     assetName: result.assetName,
   };
-}
-
-export async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
-  const result = await ensureLogseq(args);
-  process.stdout.write(JSON.stringify(result, null, 2) + "\n");
-}
-
-const isMain =
-  process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1]);
-
-if (isMain) {
-  main().catch((error) => {
-    console.error(`[setup-logseq] ${error instanceof Error ? error.stack : String(error)}`);
-    process.exit(1);
-  });
 }

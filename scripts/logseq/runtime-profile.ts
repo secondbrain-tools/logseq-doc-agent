@@ -3,7 +3,7 @@ import path from "node:path";
 import type { ChannelName } from "./ensure-logseq";
 
 export type RuntimeMode = "mcp" | "e2e";
-export const LOGSEQ_ENVIRONMENTS_DIRNAME = "logseq-environments";
+const LOGSEQ_ENVIRONMENTS_DIRNAME = "logseq-environments";
 
 export function getLogseqEnvironmentsRoot(rootDir: string) {
   return path.join(rootDir, LOGSEQ_ENVIRONMENTS_DIRNAME);
@@ -21,7 +21,7 @@ export function getRuntimePaths(rootDir: string, mode: RuntimeMode, channel: Cha
   return { runtimeDir, homeDir, xdgDir, graphDir, runtimeInfoPath };
 }
 
-export function getGraphTransitPath(homeDir: string, graphDir: string) {
+function getGraphTransitPath(homeDir: string, graphDir: string) {
   const escapedPath = graphDir.replace(/^\//, "").replace(/\//g, "++");
   return path.join(homeDir, ".logseq", "graphs", `logseq_local_++${escapedPath}.transit`);
 }

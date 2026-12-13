@@ -1,7 +1,4 @@
 @charset "utf-8";
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
 :root {
   --rx-logseq-01: #f9fafb;
   --rx-logseq-02: #f8fafc;

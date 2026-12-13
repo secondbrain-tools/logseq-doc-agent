@@ -146,51 +146,84 @@ export class AgentRunner {
 
     const result = await generateText(options as any);
 
-    let accumulatedText = "";
-    const accumulatedToolCalls: any[] = [];
-
-    // Log reasoning if present - first only for openai
-    if ((result as any).reasoning) {
-      console.log("[AgentRunner] Reasoning received in blocking:", (result as any).reasoning);
-
-      const reasoningParts = (result as any).reasoning;
-      if (Array.isArray(reasoningParts)) {
-        for (const part of reasoningParts) {
-          // Check if part has valid text content
-          // Handles openai structure where empty reasoning objects might appear
-          if (part && typeof part.text === "string" && part.text.length > 0) {
-            controller.enqueue({ type: "reasoning", textDelta: part.text });
-          }
-        }
-      } else if (typeof reasoningParts === "string") {
-        // Fallback for simple string reasoning
-        controller.enqueue({ type: "reasoning", textDelta: reasoningParts });
-      }
-    } else {
-      console.log("[AgentRunner] No reasoning property in blocking result");
-    }
+    // The SDK result carries optional provider-specific fields (reasoning,
+    // toolCalls) whose shape varies by provider; read them through a loose view.
+    const loose = result as unknown as Record<string, unknown>;
+    this.emitBlockingReasoning(controller, loose);
 
     // Simulate Streaming for Client
+    let accumulatedText = "";
     if (result.text) {
       controller.enqueue({ type: "text-delta", textDelta: result.text });
       accumulatedText = result.text;
     }
 
-    if (result.toolCalls && result.toolCalls.length > 0) {
-      console.log("[AgentRunner] Blocking result toolCalls:", JSON.stringify(result.toolCalls));
-      for (const tc of result.toolCalls) {
-        const toolCallChunk = {
-          type: "tool-call",
-          toolCallId: tc.toolCallId,
-          toolName: tc.toolName,
-          args: (tc as any).args || (tc as any).input, // Fix: Map input to args if args is missing
-        };
-        controller.enqueue(toolCallChunk);
-        accumulatedToolCalls.push(toolCallChunk);
-      }
-    }
+    const accumulatedToolCalls: any[] = [];
+    this.collectBlockingToolCalls(controller, loose, accumulatedToolCalls);
 
     return { text: accumulatedText, toolCalls: accumulatedToolCalls };
+  }
+
+  /**
+   * Emits reasoning received from a blocking generateText result.
+   * Handles both the array-of-parts (openai) and simple-string shapes.
+   */
+  private emitBlockingReasoning(
+    controller: ReadableStreamDefaultController,
+    result: Record<string, unknown>,
+  ): void {
+    const reasoning = result.reasoning;
+    // Log reasoning if present - first only for openai
+    if (!reasoning) {
+      console.log("[AgentRunner] No reasoning property in blocking result");
+      return;
+    }
+
+    console.log("[AgentRunner] Reasoning received in blocking:", reasoning);
+
+    if (Array.isArray(reasoning)) {
+      for (const part of reasoning) {
+        this.enqueueReasoningPart(controller, part);
+      }
+    } else if (typeof reasoning === "string") {
+      // Fallback for simple string reasoning
+      controller.enqueue({ type: "reasoning", textDelta: reasoning });
+    }
+  }
+
+  /**
+   * Emits a single reasoning part when it has valid text content.
+   * Handles openai structure where empty reasoning objects might appear.
+   */
+  private enqueueReasoningPart(controller: ReadableStreamDefaultController, part: unknown): void {
+    if (part && typeof part === "object" && "text" in part) {
+      if (typeof part.text === "string" && part.text.length > 0) {
+        controller.enqueue({ type: "reasoning", textDelta: part.text });
+      }
+    }
+  }
+
+  /** Enqueues each blocking-result tool call and accumulates it for the loop. */
+  private collectBlockingToolCalls(
+    controller: ReadableStreamDefaultController,
+    result: Record<string, unknown>,
+    accumulatedToolCalls: any[],
+  ): void {
+    const toolCalls = result.toolCalls;
+    if (!Array.isArray(toolCalls) || toolCalls.length === 0) return;
+
+    console.log("[AgentRunner] Blocking result toolCalls:", JSON.stringify(toolCalls));
+    for (const tc of toolCalls) {
+      const call = tc as Record<string, unknown>;
+      const toolCallChunk = {
+        type: "tool-call",
+        toolCallId: call.toolCallId,
+        toolName: call.toolName,
+        args: call.args || call.input, // Fix: Map input to args if args is missing
+      };
+      controller.enqueue(toolCallChunk);
+      accumulatedToolCalls.push(toolCallChunk);
+    }
   }
 
   /**
@@ -263,54 +296,15 @@ export class AgentRunner {
     const toolResultParts: any[] = [];
 
     for (const tc of toolCalls) {
-      const toolName = tc.toolName;
-      const toolDef = (this.toolsMap as any)[toolName];
+      const resultString = await this.executeSingleToolCall(currentMessages, tc);
 
-      let resultString = "Error: Tool not found";
-      if (toolDef && toolDef.execute) {
-        try {
-          // Ensure args is defined object (check input first per recent detailed logs)
-          console.log("[AgentRunner] Raw ToolCall object:", JSON.stringify(tc));
-          let args = tc.input || tc.args || {};
-          if (typeof args === "string") {
-            try {
-              args = JSON.parse(args);
-            } catch (e) {
-              console.error("[AgentRunner] Failed to parse args string:", args);
-              args = {};
-            }
-          }
-
-          console.log(`[AgentRunner] Executing tool ${toolName} with args:`, JSON.stringify(args));
-          const result = await toolDef.execute(args, {
-            messages: currentMessages,
-            abortSignal: this.options.abortSignal,
-          }); // Pass context including signal
-          resultString = typeof result === "string" ? result : JSON.stringify(result);
-        } catch (err: any) {
-          console.error(`[AgentRunner] Tool ${toolName} execution error:`, err);
-          resultString = `Error executing tool: ${err.message}`;
-        }
-      }
-
-      const toolResultPart = {
-        type: "tool-result",
-        toolCallId: tc.toolCallId,
-        toolName: toolName,
-        output: {
-          // Use strict output structure
-          type: "text",
-          value: resultString,
-        },
-      };
-
-      toolResultParts.push(toolResultPart);
+      toolResultParts.push(this.buildToolResultPart(tc, resultString));
 
       // 3. Emit Tool Result to Client (Client expects this chunk)
       controller.enqueue({
         type: "tool-result",
         toolCallId: tc.toolCallId,
-        toolName: toolName,
+        toolName: tc.toolName,
         result: resultString,
       });
     }
@@ -320,5 +314,65 @@ export class AgentRunner {
       role: "tool",
       content: toolResultParts,
     });
+  }
+
+  /**
+   * Executes one tool call and returns its result as a string, or an error
+   * marker when the tool is missing or throws.
+   */
+  private async executeSingleToolCall(currentMessages: any[], tc: any): Promise<string> {
+    const toolName = tc.toolName;
+    const toolDef = (this.toolsMap as any)[toolName];
+
+    if (!toolDef || !toolDef.execute) {
+      return "Error: Tool not found";
+    }
+
+    try {
+      // Ensure args is defined object (check input first per recent detailed logs)
+      console.log("[AgentRunner] Raw ToolCall object:", JSON.stringify(tc));
+      const args = this.resolveToolArgs(tc);
+
+      console.log(`[AgentRunner] Executing tool ${toolName} with args:`, JSON.stringify(args));
+      const result = await toolDef.execute(args, {
+        messages: currentMessages,
+        abortSignal: this.options.abortSignal,
+      }); // Pass context including signal
+      return typeof result === "string" ? result : JSON.stringify(result);
+    } catch (err: any) {
+      console.error(`[AgentRunner] Tool ${toolName} execution error:`, err);
+      return `Error executing tool: ${err.message}`;
+    }
+  }
+
+  /**
+   * Normalizes a tool call's arguments to an object, parsing JSON strings and
+   * falling back to an empty object when parsing fails.
+   */
+  private resolveToolArgs(tc: any): unknown {
+    let args = tc.input || tc.args || {};
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args);
+      } catch (e) {
+        console.error("[AgentRunner] Failed to parse args string:", args);
+        args = {};
+      }
+    }
+    return args;
+  }
+
+  /** Builds the strict tool-result history entry for a tool call. */
+  private buildToolResultPart(tc: any, resultString: string) {
+    return {
+      type: "tool-result",
+      toolCallId: tc.toolCallId,
+      toolName: tc.toolName,
+      output: {
+        // Use strict output structure
+        type: "text",
+        value: resultString,
+      },
+    };
   }
 }

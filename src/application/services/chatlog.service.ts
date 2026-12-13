@@ -75,32 +75,9 @@ export class ChatlogService {
 
     if (this.titleGenerator) {
       try {
-        let context = "";
-
-        // First interaction
-        context += `First User Message: ${messages[firstUserIdx].content}\n`;
-        if (messages[firstUserIdx + 1]?.role === "assistant") {
-          // Truncate very long answers to save context window if needed, but for titles full context is usually fine
-          context += `First Model Answer: ${messages[firstUserIdx + 1].content.substring(0, 500)}\n`;
-        }
-
-        // Last interaction (if different and exists)
-        let lastUserIdx = -1;
-        for (let i = messages.length - 1; i > firstUserIdx; i--) {
-          if (messages[i].role === "user") {
-            lastUserIdx = i;
-            break;
-          }
-        }
-
-        if (lastUserIdx !== -1) {
-          context += `\nLast User Message: ${messages[lastUserIdx].content}\n`;
-          if (messages[lastUserIdx + 1]?.role === "assistant") {
-            context += `Last Model Answer: ${messages[lastUserIdx + 1].content.substring(0, 500)}\n`;
-          }
-        }
-
-        const title = await this.titleGenerator.generateTitle(context.trim());
+        const title = await this.titleGenerator.generateTitle(
+          this.buildTitleContext(messages, firstUserIdx).trim(),
+        );
         return this.sanitizeTitle(title);
       } catch (error) {
         console.warn("[ChatlogService] AI title generation failed, using fallback:", error);
@@ -109,6 +86,43 @@ export class ChatlogService {
 
     // Fallback to simple truncation
     return this.generateTitle(messages);
+  }
+
+  /** Builds the summarization context from the first and last interactions. */
+  private buildTitleContext(messages: Message[], firstUserIdx: number): string {
+    let context = "";
+
+    // First interaction
+    context += `First User Message: ${messages[firstUserIdx].content}\n`;
+    // Truncate very long answers to save context window if needed, but for titles full context is usually fine
+    context += this.appendAssistantAnswer(messages, firstUserIdx + 1, "First Model Answer");
+
+    // Last interaction (if different and exists)
+    const lastUserIdx = this.findLastUserIndex(messages, firstUserIdx);
+    if (lastUserIdx !== -1) {
+      context += `\nLast User Message: ${messages[lastUserIdx].content}\n`;
+      context += this.appendAssistantAnswer(messages, lastUserIdx + 1, "Last Model Answer");
+    }
+
+    return context;
+  }
+
+  /** Returns "Label: <first 500 chars>" when the message after idx is an assistant reply. */
+  private appendAssistantAnswer(messages: Message[], answerIdx: number, label: string): string {
+    if (messages[answerIdx]?.role !== "assistant") {
+      return "";
+    }
+    return `${label}: ${messages[answerIdx].content.substring(0, 500)}\n`;
+  }
+
+  /** Finds the last user message index after firstUserIdx, or -1. */
+  private findLastUserIndex(messages: Message[], afterIdx: number): number {
+    for (let i = messages.length - 1; i > afterIdx; i--) {
+      if (messages[i].role === "user") {
+        return i;
+      }
+    }
+    return -1;
   }
 
   /**

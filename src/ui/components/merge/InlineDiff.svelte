@@ -1,15 +1,26 @@
 <script lang="ts">
-import { onMount, tick, untrack } from "svelte";
-import MergeControls from "./MergeControls.svelte";
-import {
-  calculateDiffLines,
-  generateContentFromDiff,
-  getPartId,
-  type DiffLine,
-  type UnifiedPart,
-  type IntraLinePart,
-  type PartDecisions,
-} from "./diff-utils";
+  import { onMount, untrack } from "svelte";
+  import MergeControls from "./MergeControls.svelte";
+  import {
+    calculateDiffLines,
+    generateContentFromDiff,
+    type DiffLine,
+    type PartDecisions,
+  } from "./diff-utils";
+  import {
+    applyBlockLineClick,
+    collectSelectedPartIds,
+    decisionForSelectionAction,
+    eventSelectionRanges,
+    isInsideViewer,
+    lineMarker,
+    resolveSelectionElement,
+    selectionRanges,
+    toolbarPositionFor,
+    type SelectionAction,
+  } from "./inline-diff-util";
+
+type UnifiedPart = NonNullable<DiffLine["unifiedParts"]>[number];
 
 let {
   originalContent = "",
@@ -83,45 +94,29 @@ function generateFinalContent() {
   }
 }
 
-function handleSelectionAction(action: "accept" | "revert") {
+// Helper to find part type by ID
+function findPartType(id: string): string | null {
+  for (const line of diffLines) {
+    if (line.id === id) return line.type;
+    const part = line.unifiedParts?.find((p) => p.id === id);
+    if (part) return part.type;
+  }
+  return null;
+}
+
+function handleSelectionAction(action: SelectionAction) {
   const { selectedIds } = selectionToolbar;
   if (selectedIds.length === 0) {
     return;
   }
-
-  // Helper to find part type by ID
-  const findPartType = (id: string): "added" | "removed" | "replacement" | "common" | null => {
-    for (const line of diffLines) {
-      if (line.id === id) return line.type as any; // Pure line
-      if (line.unifiedParts) {
-        const part = line.unifiedParts.find((p) => p.id === id);
-        if (part) return part.type;
-      }
-    }
-    return null;
-  };
 
   // Apply decision to all selected parts
   const newDecisions = { ...partDecisions };
   for (const id of selectedIds) {
     const type = findPartType(id);
     if (!type) continue;
-
-    if (action === "accept") {
-      // "Check" button -> Keep Text
-      if (type === "added" || type === "replacement") {
-        newDecisions[id] = "accept"; // Keep added text
-      } else if (type === "removed") {
-        newDecisions[id] = "revert"; // Keep original text (reject removal)
-      }
-    } else {
-      // "Cross" button -> Discard Text
-      if (type === "added" || type === "replacement") {
-        newDecisions[id] = "revert"; // Discard added text
-      } else if (type === "removed") {
-        newDecisions[id] = "accept"; // Discard original text (confirm removal)
-      }
-    }
+    const decision = decisionForSelectionAction(action, type);
+    if (decision) newDecisions[id] = decision;
   }
   partDecisions = newDecisions;
 
@@ -157,128 +152,42 @@ function handleBlockLineClick(e: MouseEvent, lineId: string, blockId: string, ro
   if (selection && !selection.isCollapsed) return;
   e.stopPropagation();
 
-  const newDecisions = { ...partDecisions };
-
-  if (e.ctrlKey || e.metaKey) {
-    // Ctrl+click: toggle individual line only
-    const current = newDecisions[lineId] || "accept";
-    newDecisions[lineId] = current === "accept" ? "revert" : "accept";
-  } else {
-    // Default click: toggle entire block
-    // Determine target state from clicked role:
-    // Click "new" line → accept all (keep new, drop old)
-    // Click "old" line → revert all (keep old, drop new)
-    const targetDecision = role === "new" ? "accept" : "revert";
-    // Find all lines sharing this blockId and set them
-    for (const line of diffLines) {
-      if (line.blockId === blockId && line.id) {
-        newDecisions[line.id] = targetDecision;
-      }
-    }
-  }
-
-  partDecisions = newDecisions;
+  partDecisions = applyBlockLineClick(
+    partDecisions,
+    diffLines,
+    e.ctrlKey || e.metaKey,
+    lineId,
+    blockId,
+    role,
+  );
 }
 
 function updateSelectionToolbar(providedRanges?: Range[]) {
   if (mode !== "words") return;
 
-  let ranges: Range[] = providedRanges || [];
-
-  if (!providedRanges) {
-    const selection = window.getSelection();
-    if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
-      for (let i = 0; i < selection.rangeCount; i++) {
-        ranges.push(selection.getRangeAt(i));
-      }
-    }
-  }
-
+  const ranges = providedRanges || selectionRanges(window.getSelection());
   if (ranges.length === 0) {
     selectionToolbar.visible = false;
     return;
   }
 
   const range = ranges[0];
-  let container: Node | null = range.commonAncestorContainer;
-  if (container.nodeType === 3) container = container.parentElement;
-
-  const element = container as HTMLElement;
-  const closestViewer = element.closest(".diff-viewer");
+  const element = resolveSelectionElement(range);
 
   // Ensure the selection is inside THIS viewer instance
-  if (!closestViewer || closestViewer !== viewerRef) {
+  if (!isInsideViewer(element, viewerRef)) {
     selectionToolbar.visible = false;
     return;
   }
 
-  // ... rest of logic
-
-  // Gather part IDs
-  const partIds = new Set<string>();
-
-  // Helper to get part ID from a node or its parents
-  const getPartIdFromNode = (node: Node | null): string | null => {
-    let curr = node;
-    while (curr && curr !== element && curr.nodeType === 1) {
-      const pid = (curr as HTMLElement).dataset?.partId;
-      if (pid) return pid;
-      curr = curr.parentElement;
-    }
-    // Also check if node itself is text, check parent
-    if (node && node.nodeType === 3 && node.parentElement) {
-      return node.parentElement.dataset?.partId || null;
-    }
-    return null;
-  };
-
-  // Use the document of the range's container to create the TreeWalker
-  // This handles cases where nodes are in parent document (iframe scenario)
-  const doc = range.commonAncestorContainer.ownerDocument || document;
-
-  const walker = doc.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT, {
-    acceptNode: (node) => {
-      // If we have a valid selection object, use containsNode (more precise for partial nodes)
-      // If not (passed ranges manually), use intersectsNode
-      if (range.intersectsNode(node)) {
-        return NodeFilter.FILTER_ACCEPT;
-      }
-      return NodeFilter.FILTER_SKIP;
-    },
-  });
-
-  // Check common ancestor first if it's a text node in a part
-  if (range.commonAncestorContainer.nodeType === 3) {
-    const pId = getPartIdFromNode(range.commonAncestorContainer);
-    if (pId) partIds.add(pId);
-  }
-
-  while (walker.nextNode()) {
-    const pId = getPartIdFromNode(walker.currentNode);
-    if (pId) partIds.add(pId);
-  }
-
-  // Fallbacks
-  const startId = getPartIdFromNode(range.startContainer);
-  if (startId) partIds.add(startId);
-  const endId = getPartIdFromNode(range.endContainer);
-  if (endId) partIds.add(endId);
-
-  if (partIds.size > 0) {
-    const rect = range.getBoundingClientRect();
-    // Ensure toolbar doesn't go off-screen
-    const toolbarX = Math.max(10, rect.left + rect.width / 2);
-    const toolbarY = Math.max(10, rect.top - 8);
-
-    selectionToolbar = {
-      visible: true,
-      x: toolbarX,
-      y: toolbarY,
-      selectedIds: Array.from(partIds),
-    };
-  } else {
+  const selectedIds = collectSelectedPartIds(range, element);
+  if (selectedIds.length === 0) {
     selectionToolbar.visible = false;
+    return;
   }
+
+  const { x, y } = toolbarPositionFor(range.getBoundingClientRect());
+  selectionToolbar = { visible: true, x, y, selectedIds };
 }
 
 function handleSelectionChange() {
@@ -357,51 +266,21 @@ function unifiedPartClickAction(node: HTMLElement, fn: (e: MouseEvent) => void) 
 }
 
 function selectionTriggerAction(node: HTMLElement) {
-  const handleMouse = (e: MouseEvent) => {
+  const handleSelectionEvent = (e: MouseEvent | KeyboardEvent) => {
     // Use the window context of the event, which is where the DOM/Selection lives!
     // This is critical for Logseq plugins where JS runs in iframe but DOM might be in main window.
-    const targetWindow = e.view || window;
-    const sel = targetWindow.getSelection();
-
-    const ranges: Range[] = [];
-    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-      for (let i = 0; i < sel.rangeCount; i++) {
-        try {
-          ranges.push(sel.getRangeAt(i).cloneRange());
-        } catch (e) {
-          /* ignore */
-        }
-      }
-    }
-
     // Pass ranges directly to avoid race condition where selection is cleared
-    updateSelectionToolbar(ranges);
-  };
-  const handleKey = (e: KeyboardEvent) => {
-    // For keyboard events, e.view is also valid
-    const targetWindow = e.view || window;
-    const sel = targetWindow.getSelection();
-    const ranges: Range[] = [];
-    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-      for (let i = 0; i < sel.rangeCount; i++) {
-        try {
-          ranges.push(sel.getRangeAt(i).cloneRange());
-        } catch (e) {
-          /* ignore */
-        }
-      }
-    }
-    updateSelectionToolbar(ranges);
+    updateSelectionToolbar(eventSelectionRanges(e.view || window));
   };
 
   // Use capture=true to catch event before bubbling handlers might clear selection
-  node.addEventListener("mouseup", handleMouse, true);
-  node.addEventListener("keyup", handleKey, true);
+  node.addEventListener("mouseup", handleSelectionEvent, true);
+  node.addEventListener("keyup", handleSelectionEvent, true);
 
   return {
     destroy() {
-      node.removeEventListener("mouseup", handleMouse, true);
-      node.removeEventListener("keyup", handleKey, true);
+      node.removeEventListener("mouseup", handleSelectionEvent, true);
+      node.removeEventListener("keyup", handleSelectionEvent, true);
     },
   };
 }
@@ -422,6 +301,135 @@ function portal(node: HTMLElement) {
 }
 </script>
 
+{#snippet toolbar()}
+  <div
+    use:portal
+    class="selection-toolbar"
+    style="top: {selectionToolbar.y}px; left: {selectionToolbar.x}px; position: fixed; z-index: 2147483647;"
+    role="toolbar"
+    tabindex="-1"
+    use:manualClick={(recursive) => {
+      /* no-op, just for stop prop handled in action */
+    }}
+  >
+    <MergeControls
+      mode="selection"
+      onAccept={() => handleSelectionAction("accept")}
+      onRevert={() => handleSelectionAction("revert")}
+    />
+  </div>
+{/snippet}
+
+{#snippet gutter(line: DiffLine, i: number)}
+  <div class="gutter">
+    {#if i === 0 && canToggle}
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="toggle-btn" use:manualClick={onToggle} role="button" tabindex="0">
+        {isExpanded ? "▼" : "▶"}
+      </div>
+    {/if}
+    <span class="line-num">{line.originalLineNumber || ""}</span>
+  </div>
+{/snippet}
+
+{#snippet unifiedPartButton(part: UnifiedPart)}
+  {@const isReverted = getDecisionClass(part.id, part.type) === "reverted"}
+  <span
+    role="button"
+    tabindex="0"
+    class="unified-diff-btn unified-{part.type} {getDecisionClass(part.id, part.type)}"
+    data-part-id={part.id}
+    title={isReverted ? "Reverted (Click to Accept)" : "Accepted (Click to Revert)"}
+    use:unifiedPartClickAction={(e) => handlePartClick(e, part.id!)}
+  >
+    {#if part.type === "replacement"}
+      <span class="unified-added">{part.addedText}</span>
+      <span class="unified-removed">{part.removedText}</span>
+    {:else}
+      {part.text}
+    {/if}
+  </span>
+{/snippet}
+
+{#snippet unifiedPartsText(parts: UnifiedPart[])}
+  {#each parts as part}
+    {#if part.type === "replacement" || part.type === "added" || part.type === "removed"}
+      {@render unifiedPartButton(part)}
+    {:else}
+      <span>{part.text}</span>
+    {/if}
+  {/each}
+{/snippet}
+
+{#snippet blockLineButton(line: DiffLine)}
+  {@const titleMsg =
+    line.blockRole === "new"
+      ? "Click to keep this (new) line. Ctrl+click for single line."
+      : "Click to keep this (old) line. Ctrl+click for single line."}
+  <span
+    role="button"
+    tabindex="0"
+    class="unified-diff-btn unified-{line.type} {getBlockLineClass(line.id!, line.blockRole!)}"
+    data-part-id={line.id}
+    title={titleMsg}
+    use:unifiedPartClickAction={(e) =>
+      handleBlockLineClick(e, line.id!, line.blockId!, line.blockRole!)}
+  >
+    {line.content}
+  </span>
+{/snippet}
+
+{#snippet decidedLineButton(line: DiffLine)}
+  {@const isReverted = getDecisionClass(line.id, line.type) === "reverted"}
+  <span
+    role="button"
+    tabindex="0"
+    class="unified-diff-btn unified-{line.type} {getDecisionClass(line.id, line.type)}"
+    data-part-id={line.id}
+    title={isReverted ? "Reverted (Click to Accept)" : "Accepted (Click to Revert)"}
+    use:unifiedPartClickAction={(e) => handlePartClick(e, line.id!)}
+  >
+    {line.content}
+  </span>
+{/snippet}
+
+{#snippet plainLineText(line: DiffLine)}
+  {#if line.intraLineParts && line.intraLineParts.length > 0}
+    {#each line.intraLineParts as part}
+      <span class="intra-{part.type}">{part.text}</span>
+    {/each}
+  {:else if line.blockRole && line.id && line.blockId}
+    {@render blockLineButton(line)}
+  {:else if line.id}
+    {@render decidedLineButton(line)}
+  {:else}
+    {line.content}
+  {/if}
+{/snippet}
+
+{#snippet lineText(line: DiffLine)}
+  {#if line.type === "modified-unified" && line.unifiedParts}
+    {@render unifiedPartsText(line.unifiedParts)}
+  {:else}
+    {@render plainLineText(line)}
+  {/if}
+{/snippet}
+
+{#snippet diffLine(line: DiffLine, i: number)}
+  <div class="diff-line type-{line.type}">
+    {@render gutter(line, i)}
+    <div class="line-content">
+      <span class="marker">
+        {lineMarker(line.type)}
+      </span>
+      <span class="text">
+        {@render lineText(line)}
+      </span>
+    </div>
+  </div>
+{/snippet}
+
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={viewerRef}
@@ -431,114 +439,11 @@ function portal(node: HTMLElement) {
   use:selectionTriggerAction
 >
   {#if selectionToolbar.visible}
-    <div
-      use:portal
-      class="selection-toolbar"
-      style="top: {selectionToolbar.y}px; left: {selectionToolbar.x}px; position: fixed; z-index: 2147483647;"
-      role="toolbar"
-      tabindex="-1"
-      use:manualClick={(recursive) => {
-        /* no-op, just for stop prop handled in action */
-      }}
-    >
-      <MergeControls
-        mode="selection"
-        onAccept={() => handleSelectionAction("accept")}
-        onRevert={() => handleSelectionAction("revert")}
-      />
-    </div>
+    {@render toolbar()}
   {/if}
   <div class="diff-body">
     {#each isExpanded ? diffLines : diffLines.slice(0, 1) as line, i}
-      <div class="diff-line type-{line.type}">
-        <div class="gutter">
-          {#if i === 0 && canToggle}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
-            <div class="toggle-btn" use:manualClick={onToggle} role="button" tabindex="0">
-              {isExpanded ? "▼" : "▶"}
-            </div>
-          {/if}
-          <span class="line-num">{line.originalLineNumber || ""}</span>
-        </div>
-        <div class="line-content">
-          <span class="marker">
-            {line.type === "added" || line.type === "modified-new"
-              ? "+"
-              : line.type === "removed" || line.type === "modified-old"
-                ? "-"
-                : line.type === "modified-unified"
-                  ? "~"
-                  : "\u00A0"}
-          </span>
-          <span class="text">
-            {#if line.type === "modified-unified" && line.unifiedParts}
-              {#each line.unifiedParts as part}
-                {#if part.type === "replacement" || part.type === "added" || part.type === "removed"}
-                  {@const isReverted = getDecisionClass(part.id, part.type) === "reverted"}
-                  <span
-                    role="button"
-                    tabindex="0"
-                    class="unified-diff-btn unified-{part.type} {getDecisionClass(
-                      part.id,
-                      part.type,
-                    )}"
-                    data-part-id={part.id}
-                    title={isReverted ? "Reverted (Click to Accept)" : "Accepted (Click to Revert)"}
-                    use:unifiedPartClickAction={(e) => handlePartClick(e, part.id!)}
-                  >
-                    {#if part.type === "replacement"}
-                      <span class="unified-added">{part.addedText}</span>
-                      <span class="unified-removed">{part.removedText}</span>
-                    {:else}
-                      {part.text}
-                    {/if}
-                  </span>
-                {:else}
-                  <span>{part.text}</span>
-                {/if}
-              {/each}
-            {:else if line.intraLineParts && line.intraLineParts.length > 0}
-              {#each line.intraLineParts as part}
-                <span class="intra-{part.type}">{part.text}</span>
-              {/each}
-            {:else if line.blockRole && line.id && line.blockId}
-              {@const titleMsg =
-                line.blockRole === "new"
-                  ? "Click to keep this (new) line. Ctrl+click for single line."
-                  : "Click to keep this (old) line. Ctrl+click for single line."}
-              <span
-                role="button"
-                tabindex="0"
-                class="unified-diff-btn unified-{line.type} {getBlockLineClass(
-                  line.id,
-                  line.blockRole,
-                )}"
-                data-part-id={line.id}
-                title={titleMsg}
-                use:unifiedPartClickAction={(e) =>
-                  handleBlockLineClick(e, line.id!, line.blockId!, line.blockRole!)}
-              >
-                {line.content}
-              </span>
-            {:else if line.id}
-              {@const isReverted = getDecisionClass(line.id, line.type) === "reverted"}
-              <span
-                role="button"
-                tabindex="0"
-                class="unified-diff-btn unified-{line.type} {getDecisionClass(line.id, line.type)}"
-                data-part-id={line.id}
-                title={isReverted ? "Reverted (Click to Accept)" : "Accepted (Click to Revert)"}
-                use:unifiedPartClickAction={(e) => handlePartClick(e, line.id!)}
-              >
-                {line.content}
-              </span>
-            {:else}
-              {line.content}
-            {/if}
-          </span>
-        </div>
-      </div>
+      {@render diffLine(line, i)}
     {/each}
   </div>
 </div>

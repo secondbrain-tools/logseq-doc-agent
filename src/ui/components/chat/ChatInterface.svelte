@@ -5,20 +5,25 @@ import type { Writable } from "svelte/store";
 import { getCurrentPageContext, onCurrentPageChange } from "../../../infra/logseq/context-utils";
 import type { ContextItem } from "../../../domain/chat/types";
 
-import {
-  PROVIDERS,
-  OPENAI_COMPAT_ID_PREFIX,
-  parseOpenAICompatProviders,
-} from "../../../domain/settings/index";
 import type { ProviderGroup } from "./ModelSelector.svelte";
 import ChatHistoryModal from "./ChatHistoryModal.svelte";
 import ContextMenu from "./ContextMenu.svelte";
 import MessageBubble from "./MessageBubble.svelte";
 import ChatInputArea from "./ChatInputArea.svelte";
 import { isNearBottom, shouldAutoScrollOnMessageChange } from "./chat-scroll";
+import {
+  buildModelGroups,
+  copyShortcutSelection,
+  isMaximizeShortcut,
+  isTextEntryTarget,
+  mergeToolMessages,
+  resolveModelSelection,
+  type ChatSettings,
+  type ContextMenuOption,
+} from "./chat-interface.utils";
 
 // --- Types ---
-import type { Message, MessagePart } from "../../../domain/chat/types";
+import type { Message } from "../../../domain/chat/types";
 import type { ChatlogMetadata } from "../../../domain/chatlog/types";
 import type { AgentDefinition } from "../../../domain/agent/types";
 import type { ChatPrompt } from "../../../domain/chat/prompt";
@@ -49,7 +54,6 @@ interface Props {
   ) => void;
   onClose: () => void;
   onReset: () => void;
-  onNewChat?: () => void;
   onLoadChatlog?: (id: string) => void;
   onListChatlogs?: () => Promise<ChatlogMetadata[]>;
   onDeleteChatlog?: (id: string) => void;
@@ -69,7 +73,6 @@ let {
   showContinueButton,
   onContinue,
   onSendMessage,
-  onNewChat,
   onLoadChatlog,
   onListChatlogs,
   onDeleteChatlog,
@@ -129,132 +132,16 @@ function handleModelChange(newModel: string, providerId: string) {
   console.log("[LDA Debug] User selected model:", newModel, providerId);
 }
 
-function loadConfiguredModels(settings: any) {
-  const groups: ProviderGroup[] = [];
-
-  // Parse custom models
-  let customModels: Record<string, string[]> = {};
-  try {
-    customModels = JSON.parse(settings["custom_models"] || "{}");
-  } catch (e) {
-    console.error("Failed to parse custom_models", e);
-  }
-
-  for (const provider of PROVIDERS) {
-    const defaultProviderEnabled = provider.id === "openai";
-    const providerKey = `enable_provider_${provider.id}`;
-    const isProviderEnabled =
-      settings[providerKey] !== undefined ? settings[providerKey] : defaultProviderEnabled;
-
-    if (!isProviderEnabled) continue;
-
-    const groupModels: any[] = [];
-
-    // Built-in models
-    for (const model of provider.models) {
-      const modelKey = `enable_model_${model.value}`;
-      const isModelEnabled =
-        settings[modelKey] !== undefined ? settings[modelKey] : model.defaultEnabled;
-
-      if (isModelEnabled) {
-        const reasoningKey = `enable_reasoning_${provider.id}_${model.value}`;
-        const customReasoningEnabled = settings[reasoningKey];
-        // Fallback to static definition only if setting is undefined (e.g. fresh install before settings open)
-        const supportsReasoning =
-          customReasoningEnabled !== undefined ? customReasoningEnabled : model.supportsReasoning;
-
-        groupModels.push({
-          id: model.value,
-          name: model.label,
-          supportsReasoning: supportsReasoning,
-        });
-      }
-    }
-
-    // Custom models
-    const providerCustomModels = customModels[provider.id] || [];
-    for (const modelName of providerCustomModels) {
-      const reasoningKey = `enable_reasoning_${provider.id}_${modelName}`;
-      // Default to false for custom models if setting undefined
-      const supportsReasoning = settings[reasoningKey] || false;
-
-      groupModels.push({
-        id: modelName,
-        name: `${modelName} (Custom)`,
-        supportsReasoning: supportsReasoning,
-      });
-    }
-
-    if (groupModels.length > 0) {
-      groups.push({
-        providerId: provider.id,
-        providerName: provider.label,
-        models: groupModels,
-      });
-    }
-  }
-
-  // Dynamic OpenAI Compatible providers
-  const compatProviders = parseOpenAICompatProviders(settings);
-  for (const compat of compatProviders) {
-    const providerId = `${OPENAI_COMPAT_ID_PREFIX}${compat.id}`;
-    const compatCustomModels: string[] = customModels[providerId] || [];
-    const groupModels: any[] = compatCustomModels.map((modelName) => {
-      const reasoningKey = `enable_reasoning_${providerId}_${modelName}`;
-      return {
-        id: modelName,
-        name: modelName,
-        supportsReasoning: settings[reasoningKey] || false,
-      };
-    });
-
-    if (groupModels.length > 0) {
-      groups.push({
-        providerId,
-        providerName: compat.label,
-        models: groupModels,
-      });
-    }
-  }
-
+function loadConfiguredModels(settings: ChatSettings) {
+  const groups = buildModelGroups(settings);
   modelGroups = groups;
 
-  // Ensure selected model is still valid
-  if (groups.length > 0) {
-    const allModels = groups.flatMap((g) => g.models);
-
-    // 1. Check if current selected model is valid
-    const currentIsValid = allModels.some((m) => m.id === selectedModel);
-
-    // 2. Get default from settings
-    const defaultModelSetting = settings["model"];
-    const defaultIsValid =
-      defaultModelSetting && allModels.some((m) => m.id === defaultModelSetting);
-
-    // Logic:
-    // If the user has manually selected a model, and it's still valid, we keep it.
-    if (userHasSelectedModel && currentIsValid) {
-      return;
-    }
-
-    // If user has NOT manually selected, OR the current selection is invalid (removed):
-    // We should try to set to default setting if valid.
-    if (!userHasSelectedModel || !currentIsValid) {
-      if (defaultIsValid) {
-        selectedModel = defaultModelSetting;
-      } else if (!currentIsValid) {
-        // Fallback only if we have nothing valid
-        selectedModel = allModels[0].id;
-      }
-
-      // Also update providerId for the default/fallback model
-      for (const group of groups) {
-        if (group.models.some((m) => m.id === selectedModel)) {
-          selectedProviderId = group.providerId;
-          break;
-        }
-      }
-    }
+  // Ensure selected model is still valid: keep a valid manual pick, otherwise
+  // prefer the configured default, then the first available model.
+  const selected = resolveModelSelection(groups, settings, userHasSelectedModel, selectedModel);
+  if (selected) {
+    selectedModel = selected.model;
+    selectedProviderId = selected.providerId;
   }
 }
 
@@ -356,17 +243,8 @@ onMount(() => {
 
   // Intercept Ctrl/Cmd+C etc...
   const handleCopyKey = (e: KeyboardEvent) => {
-    if (!(e.ctrlKey || e.metaKey) || e.key !== "c") return;
-    if (!messageContainer) return;
-
-    const doc = messageContainer.ownerDocument ?? document;
-    const selection = doc.getSelection();
-    const selectedText = selection?.toString() ?? "";
+    const selectedText = copyShortcutSelection(e, messageContainer);
     if (!selectedText) return;
-
-    // Only intercept when the selection lives inside our message list.
-    const anchor = selection?.anchorNode;
-    if (!anchor || !messageContainer.contains(anchor)) return;
 
     e.preventDefault();
     e.stopPropagation();
@@ -471,27 +349,28 @@ function requestMaximizeHighlighted() {
 
 function handleKeydown(e: KeyboardEvent) {
   // Only handle when not typing in the input
-  const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-  if (tag === "textarea" || tag === "input") return;
+  if (isTextEntryTarget(e)) return;
 
-  if (e.key === "m" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+  if (isMaximizeShortcut(e)) {
     e.preventDefault();
     requestMaximizeHighlighted();
-  } else if (e.key === "ArrowUp" && e.altKey) {
-    e.preventDefault();
-    requestMaximizeHighlighted();
-  } else if (e.key === "Escape") {
-    if (highlightedBubbleIndex !== null) {
-      e.preventDefault();
-      // If the modal is open (odd toggle count), close it first.
-      // Defer unhighlight via setTimeout so the MessageBubble $effect
-      // processes the maximizeSignal change before index is nulled.
-      if (bubbleMaximizeRequest % 2 === 1) {
-        bubbleMaximizeRequest++;
-      }
-      setTimeout(() => unhighlightBubble(), 0);
-    }
+    return;
   }
+
+  if (e.key === "Escape") handleEscapeKey(e);
+}
+
+function handleEscapeKey(e: KeyboardEvent) {
+  if (highlightedBubbleIndex === null) return;
+
+  e.preventDefault();
+  // If the modal is open (odd toggle count), close it first.
+  // Defer unhighlight via setTimeout so the MessageBubble $effect
+  // processes the maximizeSignal change before index is nulled.
+  if (bubbleMaximizeRequest % 2 === 1) {
+    bubbleMaximizeRequest++;
+  }
+  setTimeout(() => unhighlightBubble(), 0);
 }
 function handleContextMenu(e: MouseEvent, msg: Message, msgIndex: number) {
   e.preventDefault();
@@ -515,6 +394,42 @@ function handleContextMenu(e: MouseEvent, msg: Message, msgIndex: number) {
     type: "message",
   };
 }
+
+function canMaximizeResponse(msg: Message | null): boolean {
+  return (
+    msg?.role === "assistant" &&
+    (!!msg.content?.trim() || !!msg.parts?.some((p) => p.type === "content"))
+  );
+}
+
+function copyActiveMessage() {
+  if (contextMenu.message) copyMessageToClipboard(contextMenu.message);
+}
+
+function maximizeActiveMessage() {
+  if (contextMenu.msgIndex >= 0) {
+    highlightedBubbleIndex = contextMenu.msgIndex;
+    bubbleMaximizeRequest++;
+  }
+}
+
+function buildContextMenuOptions(): ContextMenuOption[] {
+  const options: ContextMenuOption[] = [];
+
+  // Copy Selection - only shown when text is selected
+  if (contextMenu.hasSelection) {
+    options.push({ label: "Copy Selection", action: () => copySelectionToClipboard() });
+  }
+  // Copy Message - always shown
+  options.push({ label: "Copy Message", action: copyActiveMessage });
+  // Maximize Response - only for assistant messages with text
+  if (canMaximizeResponse(contextMenu.message)) {
+    options.push({ label: "Maximize Response", action: maximizeActiveMessage });
+  }
+  return options;
+}
+
+const contextMenuOptions = $derived.by(() => buildContextMenuOptions());
 
 async function copySelectionToClipboard() {
   if (!contextMenu.selectedText) return;
@@ -672,70 +587,7 @@ $effect(() => {
 });
 
 // --- Merging Consecutive Tool Messages ---
-let groupedMessages = $derived.by(() => {
-  const msgs = $messages;
-  if (!msgs || msgs.length === 0) return [];
-
-  const result: Message[] = [];
-  let current: Message | null = null;
-
-  // Helper to check if message relies on parts for its content
-  // Modified to consider any message with parts as potentially having tools
-  const isToolMsg = (m: Message) =>
-    m.parts && m.parts.some((p) => p.type === "tool_call" || p.type === "tool_result");
-
-  for (const msg of msgs) {
-    if (!current) {
-      current = {
-        ...msg,
-        parts: msg.parts ? [...msg.parts] : undefined,
-      };
-      continue;
-    }
-
-    // Check if 'current' is a merge candidate (Assistant with tools)
-    const currentIsMergeTarget = current.role === "assistant" && isToolMsg(current);
-
-    if (currentIsMergeTarget) {
-      if (msg.role === "tool") {
-        // Merge Tool Result into Assistant
-        const currentParts = current.parts || [];
-        const nextParts = msg.parts || [];
-        current.parts = [...currentParts, ...nextParts];
-        continue;
-      } else if (msg.role === "assistant") {
-        // Merge consecutive Assistant Tool Calls OR Text follow-up
-        if (isToolMsg(msg)) {
-          // Merge subsequent tool calls
-          const currentParts = current.parts || [];
-          const nextParts = msg.parts || [];
-          current.parts = [...currentParts, ...nextParts];
-          continue;
-        } else if (msg.content && (!msg.parts || msg.parts.length === 0)) {
-          // MERGE TARGET: Assistant follows up tool with simple text
-          // Convert text content to a part
-          const textPart: MessagePart = {
-            type: "content",
-            text: msg.content,
-          };
-          const currentParts = current.parts || [];
-          current.parts = [...currentParts, textPart];
-          // Append content to main content string just in case, or leave it?
-          // Usually main content is empty for tool calls, but for display we rely on parts.
-          // Let's concatenate for safety if anyone reads .content directly
-          current.content = current.content ? current.content + "\n" + msg.content : msg.content;
-          continue;
-        }
-      }
-    }
-
-    // No merge
-    result.push(current);
-    current = { ...msg, parts: msg.parts ? [...msg.parts] : undefined };
-  }
-  if (current) result.push(current);
-  return result;
-});
+let groupedMessages = $derived(mergeToolMessages($messages));
 
 let displayMessages = $derived(groupedMessages);
 
@@ -851,44 +703,7 @@ function scrollToBottom() {
     <ContextMenu
       x={contextMenu.x}
       y={contextMenu.y}
-      options={[
-        // Copy Selection - only shown when text is selected
-        ...(contextMenu.hasSelection
-          ? [
-              {
-                label: "Copy Selection",
-                action: () => {
-                  copySelectionToClipboard();
-                },
-              },
-            ]
-          : []),
-        // Copy Message - always shown
-        {
-          label: "Copy Message",
-          action: () => {
-            if (contextMenu.message) {
-              copyMessageToClipboard(contextMenu.message);
-            }
-          },
-        },
-        // Maximize Response - only for assistant messages with text
-        ...(contextMenu.message?.role === "assistant" &&
-        (contextMenu.message?.content?.trim() ||
-          contextMenu.message?.parts?.some((p) => p.type === "content"))
-          ? [
-              {
-                label: "Maximize Response",
-                action: () => {
-                  if (contextMenu.msgIndex >= 0) {
-                    highlightedBubbleIndex = contextMenu.msgIndex;
-                    bubbleMaximizeRequest++;
-                  }
-                },
-              },
-            ]
-          : []),
-      ]}
+      options={contextMenuOptions}
       onClose={() => (contextMenu = { ...contextMenu, visible: false })}
     />
   {/if}
@@ -899,10 +714,6 @@ function scrollToBottom() {
     <ChatHistoryModal
       isOpen={$historyModalOpen ?? false}
       onClose={() => historyModalOpen?.set(false)}
-      onNewChat={() => {
-        if (onNewChat) onNewChat();
-        historyModalOpen?.set(false);
-      }}
       onLoadChatlog={(id) => {
         if (onLoadChatlog) onLoadChatlog(id);
         historyModalOpen?.set(false);

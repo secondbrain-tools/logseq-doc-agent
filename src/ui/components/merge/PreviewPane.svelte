@@ -1,5 +1,9 @@
 <script lang="ts">
-import * as Diff from "diff";
+import {
+  computePreviewLines,
+  isEmptyLine,
+  type PreviewLine,
+} from "./preview-lines";
 
 let {
   content = "",
@@ -15,64 +19,11 @@ let {
   onToggle?: (recursive: boolean) => void;
 } = $props();
 
-type PreviewSegment = {
-  text: string;
-  type: "common" | "added";
-};
+let previewLines = $derived.by<PreviewLine[]>(() =>
+  computePreviewLines(originalContent || "", content || ""),
+);
 
-type PreviewLine = {
-  lineNumber: number;
-  segments: PreviewSegment[];
-};
-
-let previewLines = $derived.by<PreviewLine[]>(() => {
-  const oldText = originalContent || "";
-  const newText = content || "";
-
-  if (!oldText && !newText) return [];
-
-  const changes = Diff.diffWords(oldText, newText);
-  const allSegments: PreviewSegment[] = [];
-
-  for (const change of changes) {
-    if (change.removed) continue;
-    allSegments.push({
-      text: change.value,
-      type: change.added ? "added" : "common",
-    });
-  }
-
-  const lines: PreviewLine[] = [];
-  let currentLine: PreviewSegment[] = [];
-  let lineNum = 1;
-
-  for (const segment of allSegments) {
-    const parts = segment.text.split("\n");
-    for (let i = 0; i < parts.length; i++) {
-      if (i > 0) {
-        lines.push({ lineNumber: lineNum, segments: currentLine });
-        lineNum++;
-        currentLine = [];
-      }
-      if (parts[i].length > 0 || i === 0) {
-        currentLine.push({ text: parts[i], type: segment.type });
-      }
-    }
-  }
-
-  if (currentLine.length > 0) {
-    lines.push({ lineNumber: lineNum, segments: currentLine });
-  }
-
-  if (lines.length === 0) {
-    lines.push({
-      lineNumber: 1,
-      segments: [{ text: "", type: "common" }],
-    });
-  }
-
-  return lines;
-});
+let visibleLines = $derived(isExpanded ? previewLines : previewLines.slice(0, 1));
 
 function manualClick(node: HTMLElement, fn: (recursive: boolean) => void) {
   const handler = (e: MouseEvent) => {
@@ -92,28 +43,34 @@ function manualClick(node: HTMLElement, fn: (recursive: boolean) => void) {
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="preview-pane" draggable="false" ondragstart={(e) => e.preventDefault()}>
   <div class="preview-body">
-    {#each isExpanded ? previewLines : previewLines.slice(0, 1) as line, i}
+    {#snippet gutter(line: PreviewLine, i: number)}
+      {#if i === 0 && canToggle}
+        <button class="toggle-btn" use:manualClick={onToggle} title="Toggle expand">
+          {isExpanded ? "▼" : "▶"}
+        </button>
+      {/if}
+      <span class="line-num">{line.lineNumber}</span>
+    {/snippet}
+    {#snippet segments(line: PreviewLine)}
+      {#each line.segments as segment}
+        {#if segment.type === "added"}
+          <span class="seg-added">{segment.text}</span>
+        {:else}
+          <span>{segment.text}</span>
+        {/if}
+      {/each}
+      {#if isEmptyLine(line)}
+        &nbsp;
+      {/if}
+    {/snippet}
+    {#each visibleLines as line, i}
       <div class="preview-line">
         <div class="gutter">
-          {#if i === 0 && canToggle}
-            <button class="toggle-btn" use:manualClick={onToggle} title="Toggle expand">
-              {isExpanded ? "▼" : "▶"}
-            </button>
-          {/if}
-          <span class="line-num">{line.lineNumber}</span>
+          {@render gutter(line, i)}
         </div>
         <div class="line-content">
           <span class="text">
-            {#each line.segments as segment}
-              {#if segment.type === "added"}
-                <span class="seg-added">{segment.text}</span>
-              {:else}
-                <span>{segment.text}</span>
-              {/if}
-            {/each}
-            {#if line.segments.length === 0 || (line.segments.length === 1 && line.segments[0].text === "")}
-              &nbsp;
-            {/if}
+            {@render segments(line)}
           </span>
         </div>
       </div>

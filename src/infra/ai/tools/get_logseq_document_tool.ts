@@ -12,6 +12,7 @@ import {
   LOGSEQ_PROPERTY_REGEX,
 } from "../../../domain/logseq/properties";
 import { getCurrentLogseqApi } from "../../logseq";
+import type { LogseqApi } from "../../../application/ports/logseq-ports";
 
 function isIntegerId(value: string): boolean {
   return /^\d+$/.test(value.trim());
@@ -40,6 +41,23 @@ async function resolvePage(document?: string | number | null): Promise<LogseqPag
   return null;
 }
 
+function pageReference(page: LogseqPage): string {
+  return page.uuid ?? page.name ?? page.originalName ?? String(page.id ?? "");
+}
+
+async function loadPageBlocks(
+  logseq: LogseqApi,
+  page: LogseqPage,
+  context: { mergeDefault: boolean; mergeBoth: boolean },
+): Promise<LogseqBlock[]> {
+  const pageRef = pageReference(page);
+  const blocks = pageRef ? (await logseq.getPageBlocksTree(pageRef)) || [] : [];
+  if (context.mergeDefault || context.mergeBoth) {
+    return applyMergeLogicToTree(blocks, context);
+  }
+  return blocks;
+}
+
 export const createGetLogseqDocumentTool = (context: {
   mergeDefault: boolean;
   mergeBoth: boolean;
@@ -65,23 +83,38 @@ export const createGetLogseqDocumentTool = (context: {
           : "No document currently active.";
       }
 
-      let blocks: LogseqBlock[] = [];
-      const pageRef =
-        currentPage.uuid ??
-        currentPage.name ??
-        currentPage.originalName ??
-        String(currentPage.id ?? "");
-      if (pageRef) {
-        blocks = (await logseq.getPageBlocksTree(pageRef)) || [];
-      }
-
-      if (context.mergeDefault || context.mergeBoth) {
-        blocks = applyMergeLogicToTree(blocks, context);
-      }
-
+      const blocks = await loadPageBlocks(logseq, currentPage, context);
       return buildDocumentResponse(currentPage, blocks);
     },
   } as any);
+
+function mergeAnnotationContent(
+  newBlock: LogseqBlock,
+  match: RegExpMatchArray,
+  context: { mergeDefault: boolean; mergeBoth: boolean },
+): void {
+  const mergeData = JSON.parse(match[1]);
+  if (!mergeData) return;
+  const cleanedBody = cleanBlockContent(newBlock.content);
+
+  if (context.mergeBoth) {
+    newBlock.content = `[BASE]\n${mergeData.base || ""}\n[PROPOSED]\n${cleanedBody}`;
+  } else if (context.mergeDefault) {
+    newBlock.content = cleanedBody;
+  }
+}
+
+function applyMergeAnnotation(
+  newBlock: LogseqBlock,
+  context: { mergeDefault: boolean; mergeBoth: boolean },
+): void {
+  const content = newBlock.content || "";
+  const match = content.match(/logseq-doc-agent\.merge::\s*(.+)/);
+  if (!match || !match[1]) return;
+  try {
+    mergeAnnotationContent(newBlock, match, context);
+  } catch (e) {}
+}
 
 export function applyMergeLogicToTree(
   blocks: LogseqBlock[],
@@ -89,23 +122,7 @@ export function applyMergeLogicToTree(
 ): LogseqBlock[] {
   return blocks.map((block) => {
     const newBlock = { ...block };
-
-    const content = newBlock.content || "";
-    const match = content.match(/logseq-doc-agent\.merge::\s*(.+)/);
-    if (match && match[1]) {
-      try {
-        const mergeData = JSON.parse(match[1]);
-        if (mergeData) {
-          const cleanedBody = cleanBlockContent(newBlock.content);
-
-          if (context.mergeBoth) {
-            newBlock.content = `[BASE]\n${mergeData.base || ""}\n[PROPOSED]\n${cleanedBody}`;
-          } else if (context.mergeDefault) {
-            newBlock.content = cleanedBody;
-          }
-        }
-      } catch (e) {}
-    }
+    applyMergeAnnotation(newBlock, context);
 
     if (newBlock.children && newBlock.children.length > 0) {
       newBlock.children = applyMergeLogicToTree(newBlock.children, context);
@@ -126,51 +143,48 @@ export function buildDocumentResponse(selection: LogseqSelection, blocks: Logseq
   return [...summaryLines, "", blockTree].join("\n");
 }
 
-export function describeSelection(selection: LogseqSelection) {
-  if (isLogseqBlockEntity(selection)) {
-    const pageLabel = extractPageLabel(selection);
-    const blockLabel =
-      selection.id !== undefined ? `id:${selection.id}` : selection.uuid || "unknown-block";
-    const preview = cleanBlockContent(selection.content) || "(empty block)";
-    return [
-      "Selection Type: block",
-      `Page: ${pageLabel}`,
-      `Active Block ID: ${blockLabel}`,
-      `Active Block Preview: ${preview}`,
-    ];
+/** First candidate that is a non-empty string, else "". */
+function pickLabel(...candidates: unknown[]): string {
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.length > 0) {
+      return candidate;
+    }
   }
+  return "";
+}
 
+function describeBlockSelection(selection: LogseqBlock) {
+  const pageLabel = extractPageLabel(selection);
+  const blockLabel =
+    selection.id !== undefined ? `id:${selection.id}` : selection.uuid || "unknown-block";
+  const preview = cleanBlockContent(selection.content) || "(empty block)";
+  return [
+    "Selection Type: block",
+    `Page: ${pageLabel}`,
+    `Active Block ID: ${blockLabel}`,
+    `Active Block Preview: ${preview}`,
+  ];
+}
+
+function describePageSelection(selection: LogseqPage) {
   const pageName =
-    (typeof selection.originalName === "string" && selection.originalName.length
-      ? selection.originalName
-      : undefined) ??
-    (typeof selection.name === "string" && selection.name.length ? selection.name : undefined) ??
-    (typeof selection.uuid === "string" && selection.uuid.length ? selection.uuid : undefined) ??
-    "Untitled Page";
-
-  let pageLabel = pageName;
-  if (selection.id) {
-    pageLabel += ` (id:${selection.id})`;
-  }
-
+    pickLabel(selection.originalName, selection.name, selection.uuid) || "Untitled Page";
+  const pageLabel = selection.id ? `${pageName} (id:${selection.id})` : pageName;
   return ["Selection Type: page", `Page: ${pageLabel}`];
 }
 
-export function extractPageLabel(selection: LogseqBlock) {
+function describeSelection(selection: LogseqSelection) {
+  if (isLogseqBlockEntity(selection)) {
+    return describeBlockSelection(selection);
+  }
+  return describePageSelection(selection);
+}
+
+function extractPageLabel(selection: LogseqBlock) {
   const page = selection.page;
   if (typeof page === "object" && page !== null) {
-    let label =
-      (typeof page.originalName === "string" && page.originalName.length
-        ? page.originalName
-        : undefined) ??
-      (typeof page.name === "string" && page.name.length ? page.name : undefined) ??
-      (typeof page.uuid === "string" && page.uuid.length ? page.uuid : undefined) ??
-      "Unknown Page";
-
-    if (page.id) {
-      label += ` (id:${page.id})`;
-    }
-    return label;
+    const label = pickLabel(page.originalName, page.name, page.uuid) || "Unknown Page";
+    return page.id ? `${label} (id:${page.id})` : label;
   }
   if (typeof page === "string" && page.length > 0) {
     return page;
@@ -183,39 +197,36 @@ export function formatBlockTree(blocks: LogseqBlock[], depth: number = 0): strin
   return blocks.map((block, idx) => formatSingleBlock(block, depth, idx + 1)).join("\n");
 }
 
+function isOrderedBlock(block: LogseqBlock): boolean {
+  return (
+    block.properties?.["logseq.orderListType"] === "number" ||
+    block.properties?.logseqOrderListType === "number" ||
+    block.properties?.["logseq.order-list-type"] === "number"
+  );
+}
+
+function formatBlockLines(content: string, indent: string): string {
+  const contentIndent = indent + "  ";
+  return content
+    .split("\n")
+    .map((line, idx) => (idx === 0 ? line : `${contentIndent}${line}`))
+    .join("\n");
+}
+
+function appendChildBlocks(result: string, block: LogseqBlock, depth: number): string {
+  if (!block.children || block.children.length === 0) return result;
+  const childrenStr = formatBlockTree(block.children, depth + 1);
+  return childrenStr ? `${result}\n${childrenStr}` : result;
+}
+
 function formatSingleBlock(block: LogseqBlock, depth: number, siblingNumber: number): string {
   const indent = "  ".repeat(depth);
   const content = cleanBlockContent(block.content) || "(empty block)";
-  const lines = content.split("\n");
-
+  const bullet = isOrderedBlock(block) ? `${siblingNumber}. ` : "- ";
   const idLabel =
     block.id !== undefined ? `id:${block.id}` : block.uuid ? `uuid:${block.uuid}` : "block";
-
-  const isOrdered =
-    block.properties?.["logseq.orderListType"] === "number" ||
-    block.properties?.logseqOrderListType === "number" ||
-    block.properties?.["logseq.order-list-type"] === "number";
-  const bullet = isOrdered ? `${siblingNumber}. ` : "- ";
-
-  let result = `${indent}${bullet}${idLabel} ${lines[0]}`;
-
-  if (lines.length > 1) {
-    const contentIndent = indent + "  ";
-    const remainingLines = lines
-      .slice(1)
-      .map((l) => `${contentIndent}${l}`)
-      .join("\n");
-    result += "\n" + remainingLines;
-  }
-
-  if (block.children && block.children.length > 0) {
-    const childrenStr = formatBlockTree(block.children, depth + 1);
-    if (childrenStr) {
-      result += "\n" + childrenStr;
-    }
-  }
-
-  return result;
+  const result = `${indent}${bullet}${idLabel} ${formatBlockLines(content, indent)}`;
+  return appendChildBlocks(result, block, depth);
 }
 
 export function cleanBlockContent(content?: string | null) {

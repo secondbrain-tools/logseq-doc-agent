@@ -11,38 +11,40 @@ interface ParsedArgs {
   cacheDir?: string;
 }
 
-function parseArgs(argv: string[]): ParsedArgs {
-  const [channelArg, ...rest] = argv;
+/** CLI flags that take a value, mapped to the ParsedArgs field they populate. */
+const VALUE_OPTIONS: Record<string, "configPath" | "cacheDir"> = {
+  "--config": "configPath",
+  "--cache-dir": "cacheDir",
+};
 
+function parseChannel(channelArg: string | undefined): ChannelName {
   if (channelArg !== "legacy" && channelArg !== "db") {
     throw new Error(`First argument must be "legacy" or "db". Got: ${channelArg ?? "<missing>"}`);
   }
+  return channelArg;
+}
 
-  const parsed: ParsedArgs = {
-    channel: channelArg,
-  };
-
+function parseOptions(rest: string[], parsed: ParsedArgs): void {
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
-    const next = rest[i + 1];
+    const field = VALUE_OPTIONS[arg];
 
-    if (arg === "--config") {
-      if (!next) throw new Error("--config requires a value");
-      parsed.configPath = path.resolve(next);
-      i += 1;
-      continue;
+    if (field === undefined) {
+      throw new Error(`Unknown argument: ${arg}`);
     }
 
-    if (arg === "--cache-dir") {
-      if (!next) throw new Error("--cache-dir requires a value");
-      parsed.cacheDir = path.resolve(next);
-      i += 1;
-      continue;
-    }
+    const value = rest[i + 1];
+    if (!value) throw new Error(`${arg} requires a value`);
 
-    throw new Error(`Unknown argument: ${arg}`);
+    parsed[field] = path.resolve(value);
+    i += 1;
   }
+}
 
+function parseArgs(argv: string[]): ParsedArgs {
+  const [channelArg, ...rest] = argv;
+  const parsed: ParsedArgs = { channel: parseChannel(channelArg) };
+  parseOptions(rest, parsed);
   return parsed;
 }
 

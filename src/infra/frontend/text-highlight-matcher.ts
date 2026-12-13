@@ -1,6 +1,6 @@
 import type { TextQuoteSelector } from "../../domain/evaluation/entity";
 
-export interface MatchResult {
+interface MatchResult {
   startOffset: number;
   endOffset: number;
   matchScore: number;
@@ -59,6 +59,87 @@ function normalizeSimple(text: string): string {
     .replace(/[^a-z0-9]/g, "");
 }
 
+interface Candidate {
+  startIdx: number;
+  endIdx: number;
+  score: number;
+}
+
+// How much of the prefix matches the text immediately preceding the match?
+function scorePrefixContext(
+  haystack: string,
+  prefix: string,
+  matchIdx: number,
+): number {
+  const availablePrefixLen = Math.min(prefix.length, matchIdx);
+  if (availablePrefixLen === 0) {
+    return 0;
+  }
+  const actualPrefix = haystack.substring(matchIdx - availablePrefixLen, matchIdx);
+  const expectedPrefix = prefix.substring(prefix.length - availablePrefixLen);
+  return actualPrefix === expectedPrefix ? availablePrefixLen : 0;
+}
+
+// How much of the suffix matches the text immediately following the match?
+function scoreSuffixContext(
+  haystack: string,
+  suffix: string,
+  matchIdx: number,
+  needleLen: number,
+): number {
+  const haystackEndIdx = matchIdx + needleLen;
+  const availableSuffixLen = Math.min(suffix.length, haystack.length - haystackEndIdx);
+  if (availableSuffixLen === 0) {
+    return 0;
+  }
+  const actualSuffix = haystack.substring(haystackEndIdx, haystackEndIdx + availableSuffixLen);
+  const expectedSuffix = suffix.substring(0, availableSuffixLen);
+  return actualSuffix === expectedSuffix ? availableSuffixLen : 0;
+}
+
+function scoreCandidate(
+  haystack: string,
+  matchIdx: number,
+  needleLen: number,
+  prefix: string,
+  suffix: string,
+): number {
+  let score = 0;
+  if (prefix) {
+    score += scorePrefixContext(haystack, prefix, matchIdx);
+  }
+  if (suffix) {
+    score += scoreSuffixContext(haystack, suffix, matchIdx, needleLen);
+  }
+  return score;
+}
+
+// Find all occurrences of the needle in the haystack
+function findCandidates(
+  haystack: string,
+  needle: string,
+  prefix: string,
+  suffix: string,
+): Candidate[] {
+  const candidates: Candidate[] = [];
+  let searchIdx = 0;
+  while (searchIdx < haystack.length) {
+    const matchIdx = haystack.indexOf(needle, searchIdx);
+    if (matchIdx === -1) {
+      break;
+    }
+
+    candidates.push({
+      startIdx: matchIdx,
+      endIdx: matchIdx + needle.length - 1,
+      score: scoreCandidate(haystack, matchIdx, needle.length, prefix, suffix),
+    });
+
+    searchIdx = matchIdx + 1; // move forward to find overlapping or subsequent matches
+  }
+  return candidates;
+}
+
 /**
  * Finds the best match for a TextQuoteSelector in the given plain text.
  * Uses a fuzzy matching approach that ignores punctuation, casing, and whitespace.
@@ -78,56 +159,7 @@ export function findBestMatch(text: string, selector: TextQuoteSelector): MatchR
   const prefix = selector.prefix ? normalizeSimple(selector.prefix) : "";
   const suffix = selector.suffix ? normalizeSimple(selector.suffix) : "";
 
-  const candidates: { startIdx: number; endIdx: number; score: number }[] = [];
-
-  // Find all occurrences of the needle in the haystack
-  let searchIdx = 0;
-  while (searchIdx < haystack.length) {
-    const matchIdx = haystack.indexOf(needle, searchIdx);
-    if (matchIdx === -1) {
-      break;
-    }
-
-    let score = 0;
-
-    // Check prefix context if provided
-    if (prefix) {
-      // How much of the prefix matches the text immediately preceding the match?
-      const availablePrefixLen = Math.min(prefix.length, matchIdx);
-      if (availablePrefixLen > 0) {
-        const actualPrefix = haystack.substring(matchIdx - availablePrefixLen, matchIdx);
-        const expectedPrefix = prefix.substring(prefix.length - availablePrefixLen);
-        if (actualPrefix === expectedPrefix) {
-          score += availablePrefixLen;
-        }
-      }
-    }
-
-    // Check suffix context if provided
-    if (suffix) {
-      // How much of the suffix matches the text immediately following the match?
-      const haystackEndIdx = matchIdx + needle.length;
-      const availableSuffixLen = Math.min(suffix.length, haystack.length - haystackEndIdx);
-      if (availableSuffixLen > 0) {
-        const actualSuffix = haystack.substring(
-          haystackEndIdx,
-          haystackEndIdx + availableSuffixLen,
-        );
-        const expectedSuffix = suffix.substring(0, availableSuffixLen);
-        if (actualSuffix === expectedSuffix) {
-          score += availableSuffixLen;
-        }
-      }
-    }
-
-    candidates.push({
-      startIdx: matchIdx,
-      endIdx: matchIdx + needle.length - 1,
-      score,
-    });
-
-    searchIdx = matchIdx + 1; // move forward to find overlapping or subsequent matches
-  }
+  const candidates = findCandidates(haystack, needle, prefix, suffix);
 
   if (candidates.length === 0) {
     return null; // No match found
@@ -148,74 +180,75 @@ export function findBestMatch(text: string, selector: TextQuoteSelector): MatchR
 
   // Expand to include surrounding non-alphanumeric characters in the exact match
   // if the exact match originally had them at boundaries.
-
-  let expandedStart = origStart;
-  let expandedEnd = origEnd;
-
-  // To prevent gobbling trailing punctuation that is NOT in the selector.exact,
-  // we only expand backwards if the character in the text matches a non-alphanumeric
-  // character at the start of the selector.exact string.
-  let selectorStartIdx = 0;
-  while (
-    selectorStartIdx < selector.exact.length &&
-    !/^[a-z0-9]$/i.test(
-      selector.exact[selectorStartIdx].normalize("NFD").replace(/[\u0300-\u036f]/g, ""),
-    )
-  ) {
-    selectorStartIdx++;
-  }
-  const leadingNonAlpha = selector.exact.substring(0, selectorStartIdx);
-
-  // Only expand backwards if the text immediately preceding origStart matches leadingNonAlpha (ignoring spaces)
-  if (leadingNonAlpha) {
-    let charsToMatch = leadingNonAlpha.replace(/\s/g, "");
-    while (expandedStart > 0 && charsToMatch.length > 0) {
-      const prevChar = text[expandedStart - 1];
-      if (/\s/.test(prevChar)) {
-        expandedStart--;
-        continue;
-      }
-      if (prevChar === charsToMatch[charsToMatch.length - 1]) {
-        charsToMatch = charsToMatch.substring(0, charsToMatch.length - 1);
-        expandedStart--;
-      } else {
-        break;
-      }
-    }
-  }
-
-  // Similar logic for trailing non-alphanumeric characters
-  let selectorEndIdx = selector.exact.length - 1;
-  while (
-    selectorEndIdx >= 0 &&
-    !/^[a-z0-9]$/i.test(
-      selector.exact[selectorEndIdx].normalize("NFD").replace(/[\u0300-\u036f]/g, ""),
-    )
-  ) {
-    selectorEndIdx--;
-  }
-  const trailingNonAlpha = selector.exact.substring(selectorEndIdx + 1);
-
-  if (trailingNonAlpha) {
-    let charsToMatch = trailingNonAlpha.replace(/\s/g, "");
-    while (expandedEnd < text.length && charsToMatch.length > 0) {
-      const nextChar = text[expandedEnd];
-      if (/\s/.test(nextChar)) {
-        expandedEnd++;
-        continue;
-      }
-      if (nextChar === charsToMatch[0]) {
-        charsToMatch = charsToMatch.substring(1);
-        expandedEnd++;
-      } else {
-        break;
-      }
-    }
-  }
+  const expandedStart = expandBoundaryBackward(text, origStart, selector.exact);
+  const expandedEnd = expandBoundaryForward(text, origEnd, selector.exact);
 
   return {
     startOffset: expandedStart,
     endOffset: expandedEnd,
     matchScore: best.score,
   };
+}
+
+function isAlphaNormalized(char: string): boolean {
+  return /^[a-z0-9]$/i.test(char.normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+}
+
+// The run of non-alphanumeric characters at the start of the exact match
+// (to prevent gobbling trailing punctuation that is NOT in the selector.exact).
+function leadingNonAlphaOf(exact: string): string {
+  let idx = 0;
+  while (idx < exact.length && !isAlphaNormalized(exact[idx])) {
+    idx++;
+  }
+  return exact.substring(0, idx);
+}
+
+function trailingNonAlphaOf(exact: string): string {
+  let idx = exact.length - 1;
+  while (idx >= 0 && !isAlphaNormalized(exact[idx])) {
+    idx--;
+  }
+  return exact.substring(idx + 1);
+}
+
+// Only expand backwards if the text immediately preceding start matches the
+// leading non-alphanumeric part of exact (ignoring spaces).
+function expandBoundaryBackward(text: string, start: number, exact: string): number {
+  let expandedStart = start;
+  let charsToMatch = leadingNonAlphaOf(exact).replace(/\s/g, "");
+  while (expandedStart > 0 && charsToMatch.length > 0) {
+    const prevChar = text[expandedStart - 1];
+    if (/\s/.test(prevChar)) {
+      expandedStart--;
+      continue;
+    }
+    if (prevChar === charsToMatch[charsToMatch.length - 1]) {
+      charsToMatch = charsToMatch.substring(0, charsToMatch.length - 1);
+      expandedStart--;
+    } else {
+      break;
+    }
+  }
+  return expandedStart;
+}
+
+// Expand forwards over the trailing non-alphanumeric part of exact (ignoring spaces).
+function expandBoundaryForward(text: string, end: number, exact: string): number {
+  let expandedEnd = end;
+  let charsToMatch = trailingNonAlphaOf(exact).replace(/\s/g, "");
+  while (expandedEnd < text.length && charsToMatch.length > 0) {
+    const nextChar = text[expandedEnd];
+    if (/\s/.test(nextChar)) {
+      expandedEnd++;
+      continue;
+    }
+    if (nextChar === charsToMatch[0]) {
+      charsToMatch = charsToMatch.substring(1);
+      expandedEnd++;
+    } else {
+      break;
+    }
+  }
+  return expandedEnd;
 }

@@ -1,4 +1,4 @@
-import type { Message } from "../../domain/chat/types";
+import type { Message, MessagePart } from "../../domain/chat/types";
 import type {
   ModelMessage,
   ToolCallPart,
@@ -25,173 +25,167 @@ export function mapPrompt(messages: Message[], systemPrompt?: string) {
   return { messages: history, instructions: instructions.length > 0 ? instructions : undefined };
 }
 
-export function mapMessages(messages: Message[]): ModelMessage[] {
-  const flatMessages = messages.flatMap((m) => {
-    // 1. User Message
-    if (m.role === "user") {
-      let contentText = m.content;
+// --- Shared helpers ---------------------------------------------------------
 
-      // Append context parts if present
-      if (m.parts && m.parts.length > 0) {
-        const contextParts = m.parts
-          .filter((p) => p.type === "context")
-          .map((p) => p.text || "")
-          .join("");
+function toToolResultPart(p: MessagePart): ToolResultPart {
+  const resultVal =
+    typeof p.toolResult === "object" ? JSON.stringify(p.toolResult) : String(p.toolResult);
+  return {
+    type: "tool-result",
+    toolCallId: p.toolCallId || "unknown",
+    toolName: p.toolName,
+    output: {
+      // Mapped to strict output schema
+      type: "text",
+      value: resultVal,
+    },
+    // SDK type definition differs slightly from the locally inferred one
+  } as unknown as ToolResultPart;
+}
 
-        if (contextParts) {
-          // Start of execution logic - we might append it using a newline separator if content exists
-          // However, chat-sidebar.usecase.ts constructs the text with newlines already in the 'text' field of the part?
-          // Let's assume the text field in the part contains the formatted string.
-          // But wait, if we change the usecase to separate them, we need to ensure concatenation happens here for the LLM.
-          // The plan says: "Map context parts to text blocks for the AI model"
-          // The usecase will put the formatted string into part.text.
+// --- Per-role mappers -------------------------------------------------------
 
-          // We append context to the main content.
-          contentText += contextParts;
-        }
-      }
+function mapUserMessage(m: Message): ModelMessage[] {
+  let contentText = m.content;
 
-      const userMsg: UserModelMessage = {
-        role: "user",
-        content: [{ type: "text", text: contentText }],
-      };
-      return [userMsg];
-    }
+  // Append context parts if present. The usecase puts the formatted string
+  // into part.text; we append it so the LLM sees the context alongside the
+  // user's message.
+  const context = (m.parts || [])
+    .filter((p) => p.type === "context")
+    .map((p) => p.text || "")
+    .join("");
+  if (context) {
+    contentText += context;
+  }
 
-    // 2. Assistant Message
-    if (m.role === "assistant") {
-      if (m.parts && m.parts.length > 0) {
-        const resultMessages: ModelMessage[] = [];
-        let currentAssistantContent: Array<TextPart | ToolCallPart> = [];
-        let currentToolResults: Array<ToolResultPart> = [];
+  const userMsg: UserModelMessage = {
+    role: "user",
+    content: [{ type: "text", text: contentText }],
+  };
+  return [userMsg];
+}
 
-        for (const p of m.parts) {
-          if (p.type === "tool_call") {
-            // Flush pending tool results if any (unlikely sequence but safe)
-            if (currentToolResults.length > 0) {
-              resultMessages.push({ role: "tool", content: [...currentToolResults] });
-              currentToolResults = [];
-            }
+interface AssistantMappingState {
+  resultMessages: ModelMessage[];
+  assistantContent: Array<TextPart | ToolCallPart>;
+  toolResults: Array<ToolResultPart>;
+}
 
-            currentAssistantContent.push({
-              type: "tool-call",
-              toolCallId: p.toolCallId || "unknown",
-              toolName: p.toolName || "unknown",
-              input: p.toolArgs || {},
-            });
-          } else if (p.type === "tool_result") {
-            // Flush pending assistant content if any
-            if (currentAssistantContent.length > 0) {
-              resultMessages.push({ role: "assistant", content: [...currentAssistantContent] });
-              currentAssistantContent = [];
-            }
+function flushAssistantContent(s: AssistantMappingState): void {
+  if (s.assistantContent.length === 0) return;
+  s.resultMessages.push({ role: "assistant", content: [...s.assistantContent] });
+  s.assistantContent = [];
+}
 
-            const resultVal =
-              typeof p.toolResult === "object"
-                ? JSON.stringify(p.toolResult)
-                : String(p.toolResult);
+function flushToolResults(s: AssistantMappingState): void {
+  if (s.toolResults.length === 0) return;
+  s.resultMessages.push({ role: "tool", content: [...s.toolResults] });
+  s.toolResults = [];
+}
 
-            currentToolResults.push({
-              type: "tool-result",
-              toolCallId: p.toolCallId || "unknown",
-              toolName: p.toolName,
-              output: {
-                // Mapped to strict output schema
-                type: "text",
-                value: resultVal,
-              },
-            } as any); // Cast because SDK type definition might be slightly different in installed version vs locally inferred
-          } else {
-            // Text or other content
-            if (currentToolResults.length > 0) {
-              resultMessages.push({ role: "tool", content: [...currentToolResults] });
-              currentToolResults = [];
-            }
+function applyAssistantPart(s: AssistantMappingState, p: MessagePart, m: Message): void {
+  if (p.type === "tool_call") {
+    // Flush pending tool results if any (unlikely sequence but safe)
+    flushToolResults(s);
+    s.assistantContent.push({
+      type: "tool-call",
+      toolCallId: p.toolCallId || "unknown",
+      toolName: p.toolName || "unknown",
+      input: p.toolArgs || {},
+    });
+    return;
+  }
 
-            currentAssistantContent.push({
-              type: "text",
-              text: p.text || (p.type === "content" ? m.content : ""),
-            });
-          }
-        }
+  if (p.type === "tool_result") {
+    // Flush pending assistant content if any
+    flushAssistantContent(s);
+    s.toolResults.push(toToolResultPart(p));
+    return;
+  }
 
-        // Flush remainders
-        if (currentAssistantContent.length > 0) {
-          resultMessages.push({ role: "assistant", content: currentAssistantContent });
-        }
-        if (currentToolResults.length > 0) {
-          resultMessages.push({ role: "tool", content: currentToolResults });
-        }
-
-        return resultMessages;
-      }
-
-      // Fallback: Assistant text content
-      const hasTextContent = m.content && m.content.trim().length > 0;
-      if (!hasTextContent) return [];
-
-      return [
-        { role: "assistant", content: [{ type: "text", text: m.content }] },
-      ] as ModelMessage[];
-    }
-
-    // 3. Tool Message (Fallback)
-    if (m.role === "tool") {
-      if (m.parts && m.parts.length > 0) {
-        const content = m.parts
-          .map((p) => {
-            if (p.type === "tool_result") {
-              const resultVal =
-                typeof p.toolResult === "object"
-                  ? JSON.stringify(p.toolResult)
-                  : String(p.toolResult);
-              return {
-                type: "tool-result",
-                toolCallId: p.toolCallId || "unknown",
-                toolName: p.toolName,
-                output: {
-                  type: "text",
-                  value: resultVal,
-                },
-              };
-            }
-            return null;
-          })
-          .filter((item): item is any => item !== null);
-
-        if (content.length === 0) return [];
-        return [{ role: "tool", content }] as ModelMessage[];
-      }
-      return [];
-    }
-
-    // 4. System Message
-    if (m.role === "system") {
-      const sysMsg: SystemModelMessage = {
-        role: "system",
-        content: m.content || "", // Strict string content
-      };
-      return [sysMsg];
-    }
-
-    // 5. Default Fallback
-    return [
-      {
-        role: m.role as any,
-        content: [{ type: "text", text: m.content || "" }],
-      },
-    ] as ModelMessage[];
+  // Text or other content
+  flushToolResults(s);
+  s.assistantContent.push({
+    type: "text",
+    text: p.text || (p.type === "content" ? m.content : ""),
   });
+}
 
-  // Post-processing: Fix formatting issues (e.g. Tool message followed by User message without Assistant response)
+function mapAssistantFallback(m: Message): ModelMessage[] {
+  const hasTextContent = m.content && m.content.trim().length > 0;
+  if (!hasTextContent) return [];
+
+  return [{ role: "assistant", content: [{ type: "text", text: m.content }] }] as ModelMessage[];
+}
+
+function mapAssistantMessage(m: Message): ModelMessage[] {
+  if (!m.parts || m.parts.length === 0) {
+    return mapAssistantFallback(m);
+  }
+
+  const state: AssistantMappingState = {
+    resultMessages: [],
+    assistantContent: [],
+    toolResults: [],
+  };
+  for (const p of m.parts) {
+    applyAssistantPart(state, p, m);
+  }
+
+  // Flush remainders
+  flushAssistantContent(state);
+  flushToolResults(state);
+  return state.resultMessages;
+}
+
+function mapToolMessage(m: Message): ModelMessage[] {
+  if (!m.parts || m.parts.length === 0) return [];
+
+  const content = m.parts
+    .filter((p) => p.type === "tool_result")
+    .map(toToolResultPart);
+
+  if (content.length === 0) return [];
+  return [{ role: "tool", content }] as ModelMessage[];
+}
+
+function mapSystemMessage(m: Message): ModelMessage[] {
+  const sysMsg: SystemModelMessage = {
+    role: "system",
+    content: m.content || "", // Strict string content
+  };
+  return [sysMsg];
+}
+
+function mapDefaultMessage(m: Message): ModelMessage[] {
+  // SDK's ModelMessage union has no entry for app-only roles reaching here
+  return [
+    {
+      role: m.role as unknown as ModelMessage["role"],
+      content: [{ type: "text", text: m.content || "" }],
+    },
+  ] as unknown as ModelMessage[];
+}
+
+function mapSingleMessage(m: Message): ModelMessage[] {
+  if (m.role === "user") return mapUserMessage(m);
+  if (m.role === "assistant") return mapAssistantMessage(m);
+  if (m.role === "tool") return mapToolMessage(m);
+  if (m.role === "system") return mapSystemMessage(m);
+  return mapDefaultMessage(m);
+}
+
+// Insert a placeholder assistant response when a tool message would otherwise
+// be directly followed by a user message (invalid for the AI SDK).
+function withMissingAssistantReplies(messages: ModelMessage[]): ModelMessage[] {
   const fixedMessages: ModelMessage[] = [];
-  for (let i = 0; i < flatMessages.length; i++) {
-    const current = flatMessages[i];
-    const next = flatMessages[i + 1];
+  for (let i = 0; i < messages.length; i++) {
+    const current = messages[i];
+    const next = messages[i + 1];
 
     fixedMessages.push(current);
 
-    // If current is Tool and next is User, we are missing an Assistant response.
     if (current.role === "tool" && next && next.role === "user") {
       fixedMessages.push({
         role: "assistant",
@@ -199,6 +193,10 @@ export function mapMessages(messages: Message[]): ModelMessage[] {
       });
     }
   }
-
   return fixedMessages;
+}
+
+export function mapMessages(messages: Message[]): ModelMessage[] {
+  const flatMessages = messages.flatMap((m) => mapSingleMessage(m));
+  return withMissingAssistantReplies(flatMessages);
 }

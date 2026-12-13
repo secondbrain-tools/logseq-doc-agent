@@ -8,6 +8,90 @@ import {
   type OpenAICompatProviderMeta,
 } from "../domain/settings/index";
 
+// ---- Settings schema row factories ----
+
+const headingRow = (key: string, title: string): SettingSchemaDesc => ({
+  key,
+  type: "heading",
+  title,
+  description: "",
+  default: null,
+});
+
+const booleanRow = (
+  key: string,
+  title: string,
+  description: string,
+  def: boolean,
+): SettingSchemaDesc => ({
+  key,
+  type: "boolean",
+  title,
+  description,
+  default: def,
+});
+
+const stringRow = (
+  key: string,
+  title: string,
+  description: string,
+  def: string,
+): SettingSchemaDesc => ({
+  key,
+  type: "string",
+  title,
+  description,
+  default: def,
+});
+
+const passwordRow = (
+  key: string,
+  title: string,
+  description: string,
+): SettingSchemaDesc => ({
+  key,
+  type: "string",
+  title,
+  description,
+  default: "",
+  inputAs: "password",
+});
+
+const enumRow = (
+  key: string,
+  title: string,
+  description: string,
+  def: unknown,
+  enumChoices: string[],
+): SettingSchemaDesc => ({
+  key,
+  type: "enum",
+  title,
+  description,
+  default: def,
+  enumChoices,
+});
+
+// ---- Shared parsing / lookup helpers ----
+
+const parseCustomModels = (rawValue: unknown): Record<string, string[]> => {
+  let customModels: Record<string, string[]> = {};
+  try {
+    customModels = JSON.parse((rawValue as string) || "{}");
+  } catch (e) {
+    console.error("Failed to parse custom_models", e);
+  }
+  return customModels;
+};
+
+const resolveSetting = (current: Record<string, unknown>, key: string, fallback: unknown) =>
+  current[key] !== undefined ? current[key] : fallback;
+
+const trimmedString = (value: unknown): string => ((value as string) || "").trim();
+
+const pickDefaultMiniModel = (choices: string[]): string =>
+  choices.find((m) => m.includes("mini") || m.includes("flash") || m.includes("haiku")) || choices[0];
+
 /**
  * Derives a short ID from a display label and guarantees uniqueness against
  * the existing list of compatible providers.
@@ -17,7 +101,7 @@ import {
  *   2. Strip leading/trailing underscores.
  *   3. If the resulting base ID is already taken, append `_2`, `_3`, … until unique.
  */
-export function generateUniqueCompatProviderId(
+function generateUniqueCompatProviderId(
   label: string,
   existing: OpenAICompatProviderMeta[],
 ): string {
@@ -36,325 +120,176 @@ export function generateUniqueCompatProviderId(
   return `${base}_${counter}`;
 }
 
-export const configureSettings = () => {
-  const currentSettings = (logseq.settings as any) || {};
-  const settings: SettingSchemaDesc[] = [];
+// ---- Settings schema construction ----
 
-  // Parse custom models
-  let customModels: Record<string, string[]> = {};
-  try {
-    customModels = JSON.parse(currentSettings["custom_models"] || "{}");
-  } catch (e) {
-    console.error("Failed to parse custom_models", e);
+type EnabledModelOption = { label: string; value: string };
+
+type SchemaBuildContext = {
+  current: Record<string, unknown>;
+  customModels: Record<string, string[]>;
+  enabledModels: EnabledModelOption[];
+};
+
+/** Per-model rows shared by built-in and compatible providers' custom models. */
+const appendCustomModelRows = (
+  settings: SettingSchemaDesc[],
+  idScope: string,
+  modelName: string,
+  removeDescription: string,
+  reasoningDescription: string,
+) => {
+  settings.push(
+    booleanRow(`remove_custom_model_${idScope}_${modelName}`, `Remove ${modelName}`, removeDescription, false),
+  );
+  settings.push(
+    booleanRow(`disable_streaming_${idScope}_${modelName}`, `    ↳ Disable Streaming`, "Show full response at once.", false),
+  );
+  settings.push(
+    booleanRow(`enable_reasoning_${idScope}_${modelName}`, `    ↳ Enable Reasoning`, reasoningDescription, false),
+  );
+};
+
+const appendBuiltinModelRows = (
+  settings: SettingSchemaDesc[],
+  provider: (typeof PROVIDERS)[number],
+  ctx: SchemaBuildContext,
+) => {
+  for (const model of provider.models) {
+    const modelEnableKey = `enable_model_${model.value}`;
+    settings.push(
+      booleanRow(modelEnableKey, `Show ${model.label}`, "Include in model list.", model.defaultEnabled),
+    );
+
+    if (resolveSetting(ctx.current, modelEnableKey, model.defaultEnabled)) {
+      ctx.enabledModels.push({ label: `${provider.label}: ${model.label}`, value: model.value });
+      settings.push(
+        booleanRow(`disable_streaming_${provider.id}_${model.value}`, `    ↳ Disable Streaming`, "Show full response at once instead of typing effect.", false),
+      );
+      settings.push(
+        booleanRow(`enable_reasoning_${provider.id}_${model.value}`, `    ↳ Enable Reasoning`, "Enable reasoning capabilities for this model.", model.supportsReasoning || false),
+      );
+    }
   }
+};
 
-  // 1. Providers Section
-  const enabledModels: { label: string; value: string }[] = [];
+const appendProviderCustomModelRows = (
+  settings: SettingSchemaDesc[],
+  provider: (typeof PROVIDERS)[number],
+  ctx: SchemaBuildContext,
+) => {
+  const providerCustomModels = ctx.customModels[provider.id] || [];
+  if (providerCustomModels.length === 0) return;
 
+  settings.push(headingRow(`heading_custom_models_${provider.id}`, `  Custom ${provider.label} Models`));
+  for (const modelName of providerCustomModels) {
+    ctx.enabledModels.push({ label: `${provider.label}: ${modelName} (Custom)`, value: modelName });
+    appendCustomModelRows(
+      settings,
+      provider.id,
+      modelName,
+      "Remove this custom model.",
+      "Enable reasoning capabilities for this custom model.",
+    );
+  }
+};
+
+const appendEnabledProviderRows = (
+  settings: SettingSchemaDesc[],
+  provider: (typeof PROVIDERS)[number],
+  ctx: SchemaBuildContext,
+) => {
+  settings.push(passwordRow(provider.apiKeySettingKey, provider.apiKeyLabel, provider.apiKeyDesc));
+  settings.push(headingRow(`heading_models_${provider.id}`, `  ${provider.label} Models`));
+
+  appendBuiltinModelRows(settings, provider, ctx);
+  appendProviderCustomModelRows(settings, provider, ctx);
+
+  settings.push(
+    stringRow(`add_custom_model_${provider.id}`, `Add New ${provider.label} Model`, "Enter model name and click away to add (e.g. gpt-4-32k)", ""),
+  );
+};
+
+const appendBuiltinProviderRows = (settings: SettingSchemaDesc[], ctx: SchemaBuildContext) => {
   for (const provider of PROVIDERS) {
     const enableKey = `enable_provider_${provider.id}`;
     const defaultEnabled = provider.id === "openai";
 
-    settings.push({
-      key: `spacer_provider_${provider.id}`,
-      type: "heading",
-      title: "",
-      description: "",
-      default: null,
-    });
+    settings.push(headingRow(`spacer_provider_${provider.id}`, ""));
+    settings.push(headingRow(`heading_provider_${provider.id}`, provider.label));
+    settings.push(
+      booleanRow(enableKey, `Enable ${provider.label}`, `Enable to configure ${provider.label} settings.`, defaultEnabled),
+    );
 
-    settings.push({
-      key: `heading_provider_${provider.id}`,
-      type: "heading",
-      title: `${provider.label}`,
-      description: "",
-      default: null,
-    });
-
-    settings.push({
-      key: enableKey,
-      type: "boolean",
-      title: `Enable ${provider.label}`,
-      description: `Enable to configure ${provider.label} settings.`,
-      default: defaultEnabled,
-    });
-
-    const isProviderEnabled =
-      currentSettings[enableKey] !== undefined ? currentSettings[enableKey] : defaultEnabled;
-
-    if (isProviderEnabled) {
-      // API Key with password type
-      settings.push({
-        key: provider.apiKeySettingKey,
-        type: "string",
-        title: provider.apiKeyLabel,
-        description: provider.apiKeyDesc,
-        default: "",
-        inputAs: "password" as any,
-      });
-
-      // Models Heading
-      settings.push({
-        key: `heading_models_${provider.id}`,
-        type: "heading",
-        title: `  ${provider.label} Models`,
-        description: "",
-        default: null,
-      });
-
-      // Built-in Models
-      for (const model of provider.models) {
-        const modelEnableKey = `enable_model_${model.value}`;
-        settings.push({
-          key: modelEnableKey,
-          type: "boolean",
-          title: `Show ${model.label}`,
-          description: `Include in model list.`,
-          default: model.defaultEnabled,
-        });
-
-        const isModelEnabled =
-          currentSettings[modelEnableKey] !== undefined
-            ? currentSettings[modelEnableKey]
-            : model.defaultEnabled;
-
-        if (isModelEnabled) {
-          enabledModels.push({
-            label: `${provider.label}: ${model.label}`,
-            value: model.value,
-          });
-
-          // Disable Streaming Toggle
-          settings.push({
-            key: `disable_streaming_${provider.id}_${model.value}`,
-            type: "boolean",
-            title: `    ↳ Disable Streaming`,
-            description: `Show full response at once instead of typing effect.`,
-            default: false,
-          });
-
-          settings.push({
-            key: `enable_reasoning_${provider.id}_${model.value}`,
-            type: "boolean",
-            title: `    ↳ Enable Reasoning`,
-            description: `Enable reasoning capabilities for this model.`,
-            default: model.supportsReasoning || false,
-          });
-        }
-      }
-
-      // Custom Models
-      const providerCustomModels = customModels[provider.id] || [];
-      if (providerCustomModels.length > 0) {
-        settings.push({
-          key: `heading_custom_models_${provider.id}`,
-          type: "heading",
-          title: `  Custom ${provider.label} Models`,
-          description: "",
-          default: null,
-        });
-
-        for (const modelName of providerCustomModels) {
-          enabledModels.push({
-            label: `${provider.label}: ${modelName} (Custom)`,
-            value: modelName,
-          });
-
-          settings.push({
-            key: `remove_custom_model_${provider.id}_${modelName}`,
-            type: "boolean",
-            title: `Remove ${modelName}`,
-            description: `Remove this custom model.`,
-            default: false,
-          });
-
-          // Disable Streaming Toggle for Custom Model
-          settings.push({
-            key: `disable_streaming_${provider.id}_${modelName}`,
-            type: "boolean",
-            title: `    ↳ Disable Streaming`,
-            description: `Show full response at once.`,
-            default: false,
-          });
-
-          settings.push({
-            key: `enable_reasoning_${provider.id}_${modelName}`,
-            type: "boolean",
-            title: `    ↳ Enable Reasoning`,
-            description: `Enable reasoning capabilities for this custom model.`,
-            default: false,
-          });
-        }
-      }
-
-      // Add New Model Field
-      settings.push({
-        key: `add_custom_model_${provider.id}`,
-        type: "string",
-        title: `Add New ${provider.label} Model`,
-        description: "Enter model name and click away to add (e.g. gpt-4-32k)",
-        default: "",
-      });
+    if (resolveSetting(ctx.current, enableKey, defaultEnabled)) {
+      appendEnabledProviderRows(settings, provider, ctx);
     }
   }
+};
 
-  // ---- OpenAI Compatible Providers (dynamic, multi-instance) ----
-  const compatProviders = parseOpenAICompatProviders(currentSettings);
+// ---- OpenAI Compatible Providers (dynamic, multi-instance) ----
 
-  settings.push({
-    key: "spacer_compat_providers",
-    type: "heading",
-    title: "",
-    description: "",
-    default: null,
-  });
+const appendCompatProviderRowsFor = (
+  settings: SettingSchemaDesc[],
+  compat: OpenAICompatProviderMeta,
+  ctx: SchemaBuildContext,
+) => {
+  const providerId = `${OPENAI_COMPAT_ID_PREFIX}${compat.id}`;
+  const keyPrefix = `${OPENAI_COMPAT_KEY_PREFIX}${compat.id}_`;
 
-  settings.push({
-    key: "heading_compat_providers",
-    type: "heading",
-    title: "OpenAI Compatible Providers",
-    description: "",
-    default: null,
-  });
+  settings.push(headingRow(`spacer_compat_${compat.id}`, ""));
+  settings.push(headingRow(`heading_compat_${compat.id}`, `  ${compat.label}`));
+  settings.push(
+    booleanRow(`remove_compat_provider_${compat.id}`, `Remove ${compat.label}`, "Toggle on to remove this compatible provider.", false),
+  );
+  settings.push(passwordRow(`${keyPrefix}apiKey`, `${compat.label} API Key`, `API key for ${compat.label}.`));
+  settings.push(
+    stringRow(`${keyPrefix}name`, `${compat.label} Provider Name`, 'Internal name passed to the AI SDK (e.g. "openrouter"). Defaults to the short ID.', compat.id),
+  );
+  settings.push(
+    stringRow(`${keyPrefix}baseURL`, `${compat.label} Base URL`, "API base URL (e.g. https://openrouter.ai/api/v1).", ""),
+  );
+  settings.push(
+    booleanRow(`${keyPrefix}includeUsage`, `${compat.label} Include Usage in Streaming`, "Include token usage information in streaming responses.", false),
+  );
+  settings.push(headingRow(`heading_compat_models_${compat.id}`, `  ${compat.label} Models`));
 
-  settings.push({
-    key: "add_compat_provider_label",
-    type: "string",
-    title: "Add Provider — Display Name",
-    description:
-      'Name for the new provider (e.g. "OpenRouter"). A unique short ID is derived from this name automatically.',
-    default: "",
-  });
+  for (const modelName of ctx.customModels[providerId] || []) {
+    ctx.enabledModels.push({ label: `${compat.label}: ${modelName}`, value: modelName });
+    appendCustomModelRows(
+      settings,
+      providerId,
+      modelName,
+      "Remove this model.",
+      "Enable reasoning capabilities for this model.",
+    );
+  }
 
-  settings.push({
-    key: "add_compat_provider_confirm",
-    type: "boolean",
-    title: "Add this provider (turn on to create)",
-    description: "After filling in the Display Name above, toggle this on to create the provider.",
-    default: false,
-  });
+  settings.push(
+    stringRow(`add_custom_model_${providerId}`, `Add New ${compat.label} Model`, "Enter a model ID and click away to add (e.g. llama-3.1-70b-versatile).", ""),
+  );
+};
+
+const appendCompatProviderRows = (settings: SettingSchemaDesc[], ctx: SchemaBuildContext) => {
+  const compatProviders = parseOpenAICompatProviders(ctx.current);
+
+  settings.push(headingRow("spacer_compat_providers", ""));
+  settings.push(headingRow("heading_compat_providers", "OpenAI Compatible Providers"));
+  settings.push(
+    stringRow("add_compat_provider_label", "Add Provider — Display Name", 'Name for the new provider (e.g. "OpenRouter"). A unique short ID is derived from this name automatically.', ""),
+  );
+  settings.push(
+    booleanRow("add_compat_provider_confirm", "Add this provider (turn on to create)", "After filling in the Display Name above, toggle this on to create the provider.", false),
+  );
 
   for (const compat of compatProviders) {
-    const providerId = `${OPENAI_COMPAT_ID_PREFIX}${compat.id}`;
-    const keyPrefix = `${OPENAI_COMPAT_KEY_PREFIX}${compat.id}_`;
-
-    settings.push({
-      key: `spacer_compat_${compat.id}`,
-      type: "heading",
-      title: "",
-      description: "",
-      default: null,
-    });
-
-    settings.push({
-      key: `heading_compat_${compat.id}`,
-      type: "heading",
-      title: `  ${compat.label}`,
-      description: "",
-      default: null,
-    });
-
-    settings.push({
-      key: `remove_compat_provider_${compat.id}`,
-      type: "boolean",
-      title: `Remove ${compat.label}`,
-      description: "Toggle on to remove this compatible provider.",
-      default: false,
-    });
-
-    settings.push({
-      key: `${keyPrefix}apiKey`,
-      type: "string",
-      title: `${compat.label} API Key`,
-      description: `API key for ${compat.label}.`,
-      default: "",
-      inputAs: "password" as any,
-    });
-
-    settings.push({
-      key: `${keyPrefix}name`,
-      type: "string",
-      title: `${compat.label} Provider Name`,
-      description:
-        'Internal name passed to the AI SDK (e.g. "openrouter"). Defaults to the short ID.',
-      default: compat.id,
-    });
-
-    settings.push({
-      key: `${keyPrefix}baseURL`,
-      type: "string",
-      title: `${compat.label} Base URL`,
-      description: "API base URL (e.g. https://openrouter.ai/api/v1).",
-      default: "",
-    });
-
-    settings.push({
-      key: `${keyPrefix}includeUsage`,
-      type: "boolean",
-      title: `${compat.label} Include Usage in Streaming`,
-      description: "Include token usage information in streaming responses.",
-      default: false,
-    });
-
-    settings.push({
-      key: `heading_compat_models_${compat.id}`,
-      type: "heading",
-      title: `  ${compat.label} Models`,
-      description: "",
-      default: null,
-    });
-
-    const compatCustomModels = customModels[providerId] || [];
-    for (const modelName of compatCustomModels) {
-      enabledModels.push({
-        label: `${compat.label}: ${modelName}`,
-        value: modelName,
-      });
-
-      settings.push({
-        key: `remove_custom_model_${providerId}_${modelName}`,
-        type: "boolean",
-        title: `Remove ${modelName}`,
-        description: "Remove this model.",
-        default: false,
-      });
-
-      settings.push({
-        key: `disable_streaming_${providerId}_${modelName}`,
-        type: "boolean",
-        title: `    ↳ Disable Streaming`,
-        description: "Show full response at once.",
-        default: false,
-      });
-
-      settings.push({
-        key: `enable_reasoning_${providerId}_${modelName}`,
-        type: "boolean",
-        title: `    ↳ Enable Reasoning`,
-        description: "Enable reasoning capabilities for this model.",
-        default: false,
-      });
-    }
-
-    settings.push({
-      key: `add_custom_model_${providerId}`,
-      type: "string",
-      title: `Add New ${compat.label} Model`,
-      description: "Enter a model ID and click away to add (e.g. llama-3.1-70b-versatile).",
-      default: "",
-    });
+    appendCompatProviderRowsFor(settings, compat, ctx);
   }
-  // ---- end OpenAI Compatible Providers ----
+};
 
-  // Merge Settings
-  settings.push({
-    key: "merge_settings_heading",
-    type: "heading",
-    title: "Merge Configuration",
-    description: "",
-    default: null,
-  });
+// ---- Merge Settings ----
 
+const appendMergeRows = (settings: SettingSchemaDesc[]) => {
+  settings.push(headingRow("merge_settings_heading", "Merge Configuration"));
   settings.push({
     key: "mergeFilterPatterns",
     type: "string",
@@ -364,143 +299,63 @@ export const configureSettings = () => {
     default: "logseq-doc-agent.*",
     inputAs: "textarea",
   });
+  settings.push(
+    booleanRow("get_merged_content_default", "Use Merged Content by Default", "If enabled, the AI will see the content from the merge property (proposed changes) instead of the block body (original content).", true),
+  );
+  settings.push(
+    booleanRow("get_merged_content_both", "Provide Both Original and Merged Content", "If enabled, the AI will receive both the original content and the merged/proposed content.", false),
+  );
+};
 
-  settings.push({
-    key: "get_merged_content_default",
-    type: "boolean",
-    title: "Use Merged Content by Default",
-    description:
-      "If enabled, the AI will see the content from the merge property (proposed changes) instead of the block body (original content).",
-    default: true,
-  });
+// ---- Active Model Selection ----
 
-  settings.push({
-    key: "get_merged_content_both",
-    type: "boolean",
-    title: "Provide Both Original and Merged Content",
-    description:
-      "If enabled, the AI will receive both the original content and the merged/proposed content.",
-    default: false,
-  });
-
-  // 2. Active Model Selection
+const prependModelSelectionRows = (settings: SettingSchemaDesc[], enabledModels: EnabledModelOption[]) => {
   const modelEnumChoices = enabledModels.map((m) => m.value);
 
-  settings.unshift({
-    key: "spacer_global_models",
-    type: "heading",
-    title: "To refresh lists, switch to another tab and back",
-    description: "",
-    default: null,
-  });
+  settings.unshift(
+    headingRow("spacer_global_models", "To refresh lists, switch to another tab and back"),
+  );
 
   if (modelEnumChoices.length > 0) {
-    const defaultMiniModel =
-      modelEnumChoices.find(
-        (m) => m.includes("mini") || m.includes("flash") || m.includes("haiku"),
-      ) || modelEnumChoices[0];
-
-    settings.unshift({
-      key: "miniModel",
-      type: "enum",
-      title: "Mini AI Model",
-      description: "Select a smaller/faster model for quick tasks (e.g., summary, extraction).",
-      default: defaultMiniModel,
-      enumChoices: modelEnumChoices,
-    });
-
-    settings.unshift({
-      key: "model",
-      type: "enum",
-      title: "Default AI Model",
-      description: "Select the primary AI model for complex tasks.",
-      default: modelEnumChoices[0],
-      enumChoices: modelEnumChoices,
-    });
+    settings.unshift(
+      enumRow("miniModel", "Mini AI Model", "Select a smaller/faster model for quick tasks (e.g., summary, extraction).", pickDefaultMiniModel(modelEnumChoices), modelEnumChoices),
+    );
+    settings.unshift(
+      enumRow("model", "Default AI Model", "Select the primary AI model for complex tasks.", modelEnumChoices[0], modelEnumChoices),
+    );
   } else {
-    settings.unshift({
-      key: "model",
-      type: "enum",
-      title: "Default AI Model",
-      description: "No models enabled. Please enable a provider below.",
-      default: null,
-      enumChoices: ["No models enabled"],
-    });
+    settings.unshift(
+      enumRow("model", "Default AI Model", "No models enabled. Please enable a provider below.", null, ["No models enabled"]),
+    );
   }
+};
 
+// ---- Evaluation / Reasoning / Agent / UI / Storage ----
+
+const appendPreferenceRows = (settings: SettingSchemaDesc[]) => {
   // Evaluation Setting
-  settings.push({
-    key: "heading_evaluation",
-    type: "heading",
-    title: "Evaluation",
-    description: "",
-    default: null,
-  });
-
-  settings.push({
-    key: "cognitiveForcing_suggestionAlternatives",
-    type: "enum",
-    title: "Suggestion Alternatives",
-    description:
-      "How many alternative fixes should be generated for medium and high impact issues?",
-    default: "2",
-    enumChoices: ["1", "2", "3"],
-  });
-
-  settings.push({
-    key: "cognitiveForcing_preCommitmentPrompt",
-    type: "boolean",
-    title: "Pre-Commitment Prompt",
-    description:
-      "For high-impact criteria, ask for your self-assessment before revealing the AI evaluation score.",
-    default: false,
-  });
-
-  settings.push({
-    key: "cognitiveForcing_counterargument",
-    type: "boolean",
-    title: "Counterarguments",
-    description:
-      "Force the AI to argue against its own identified issues with a ↯ Counterargument. This helps prevent blind trust in the AI's critique.",
-    default: true,
-  });
+  settings.push(headingRow("heading_evaluation", "Evaluation"));
+  settings.push(
+    enumRow("cognitiveForcing_suggestionAlternatives", "Suggestion Alternatives", "How many alternative fixes should be generated for medium and high impact issues?", "2", ["1", "2", "3"]),
+  );
+  settings.push(
+    booleanRow("cognitiveForcing_preCommitmentPrompt", "Pre-Commitment Prompt", "For high-impact criteria, ask for your self-assessment before revealing the AI evaluation score.", false),
+  );
+  settings.push(
+    booleanRow("cognitiveForcing_counterargument", "Counterarguments", "Force the AI to argue against its own identified issues with a ↯ Counterargument. This helps prevent blind trust in the AI's critique.", true),
+  );
 
   // Reasoning Effort Settings
-  settings.push({
-    key: "heading_reasoning",
-    type: "heading",
-    title: "Reasoning Effort",
-    description: "",
-    default: null,
-  });
-
-  settings.push({
-    key: "defaultReasoningEffort",
-    type: "enum",
-    title: "Default Reasoning Effort",
-    description: "Default reasoning effort for the main model (if supported).",
-    default: "medium",
-    enumChoices: ["none", "low", "medium", "high"],
-  });
-
-  settings.push({
-    key: "miniModelReasoningEffort",
-    type: "enum",
-    title: "Mini Model Reasoning Effort",
-    description: "Default reasoning effort for the mini model (if supported).",
-    default: "none",
-    enumChoices: ["none", "low", "medium", "high"],
-  });
+  settings.push(headingRow("heading_reasoning", "Reasoning Effort"));
+  settings.push(
+    enumRow("defaultReasoningEffort", "Default Reasoning Effort", "Default reasoning effort for the main model (if supported).", "medium", ["none", "low", "medium", "high"]),
+  );
+  settings.push(
+    enumRow("miniModelReasoningEffort", "Mini Model Reasoning Effort", "Default reasoning effort for the mini model (if supported).", "none", ["none", "low", "medium", "high"]),
+  );
 
   // 2.5 Agent Configuration
-  settings.push({
-    key: "heading_agent_config",
-    type: "heading",
-    title: "Agent Configuration",
-    description: "",
-    default: null,
-  });
-
+  settings.push(headingRow("heading_agent_config", "Agent Configuration"));
   settings.push({
     key: "maxAgentCycles",
     type: "number",
@@ -511,42 +366,268 @@ export const configureSettings = () => {
   });
 
   // 3. UI Settings
-  settings.push({
-    key: "heading_ui",
-    type: "heading",
-    title: "UI Settings",
-    description: "",
-    default: null,
-  });
-
-  settings.push({
-    key: "maximizedChatWidth",
-    type: "string",
-    title: "Maximized Chat Width",
-    description:
-      'Width of the chat area when maximized (e.g. "900px", "60%", "40rem"). Default: 900px',
-    default: "80rem",
-  });
+  settings.push(headingRow("heading_ui", "UI Settings"));
+  settings.push(
+    stringRow("maximizedChatWidth", "Maximized Chat Width", 'Width of the chat area when maximized (e.g. "900px", "60%", "40rem"). Default: 900px', "80rem"),
+  );
 
   // 4. Storage Settings
-  settings.push({
-    key: "heading_storage",
-    type: "heading",
-    title: "Storage Settings",
-    description: "",
-    default: null,
-  });
+  settings.push(headingRow("heading_storage", "Storage Settings"));
+  settings.push(
+    stringRow("storageRoot", "Storage Root Page", 'The root page name for storing plugin data (chatlogs, prompts, etc.). Default: "logseq-doc-agent"', "logseq-doc-agent"),
+  );
+};
 
-  settings.push({
-    key: "storageRoot",
-    type: "string",
-    title: "Storage Root Page",
-    description:
-      'The root page name for storing plugin data (chatlogs, prompts, etc.). Default: "logseq-doc-agent"',
-    default: "logseq-doc-agent",
-  });
+const configureSettings = () => {
+  const currentSettings: Record<string, unknown> = logseq.settings || {};
+  const ctx: SchemaBuildContext = {
+    current: currentSettings,
+    customModels: parseCustomModels(currentSettings["custom_models"]),
+    enabledModels: [],
+  };
+  const settings: SettingSchemaDesc[] = [];
 
-  logseq.useSettingsSchema(settings as any);
+  // 1. Providers Section
+  appendBuiltinProviderRows(settings, ctx);
+
+  // ---- OpenAI Compatible Providers (dynamic, multi-instance) ----
+  appendCompatProviderRows(settings, ctx);
+
+  // Merge Settings
+  appendMergeRows(settings);
+
+  // 2. Active Model Selection
+  prependModelSelectionRows(settings, ctx.enabledModels);
+
+  appendPreferenceRows(settings);
+
+  // The lib's inputAs union lacks "password"; cast the domain-shaped schema at the lib boundary.
+  logseq.useSettingsSchema(settings as unknown as Parameters<typeof logseq.useSettingsSchema>[0]);
+};
+
+// ---- Settings change handling ----
+
+type SettingsChangeContext = {
+  newSettings: Record<string, unknown>;
+  oldSettings: Record<string, unknown>;
+  customModels: Record<string, string[]>;
+  compatProviders: OpenAICompatProviderMeta[];
+  shouldReconfigure: boolean;
+  shouldUpdateCustomModels: boolean;
+  shouldUpdateCompatProviders: boolean;
+};
+
+const createChangeContext = (
+  newSettings: Record<string, unknown>,
+  oldSettings: Record<string, unknown>,
+): SettingsChangeContext => ({
+  newSettings,
+  oldSettings,
+  customModels: parseCustomModels(newSettings["custom_models"]),
+  compatProviders: [],
+  shouldReconfigure: newSettings["custom_models"] !== oldSettings["custom_models"],
+  shouldUpdateCustomModels: false,
+  shouldUpdateCompatProviders: false,
+});
+
+const syncBuiltinModelToggles = (
+  ctx: SettingsChangeContext,
+  provider: (typeof PROVIDERS)[number],
+) => {
+  for (const model of provider.models) {
+    const modelKey = `enable_model_${model.value}`;
+    if (ctx.newSettings[modelKey] !== ctx.oldSettings[modelKey]) {
+      ctx.shouldReconfigure = true;
+    }
+  }
+};
+
+const handleAddedBuiltinModel = (
+  ctx: SettingsChangeContext,
+  provider: (typeof PROVIDERS)[number],
+) => {
+  const addKey = `add_custom_model_${provider.id}`;
+  const name = trimmedString(ctx.newSettings[addKey]);
+  if (!name) return;
+
+  if (!ctx.customModels[provider.id]) {
+    ctx.customModels[provider.id] = [];
+  }
+  if (!ctx.customModels[provider.id].includes(name)) {
+    ctx.customModels[provider.id].push(name);
+    ctx.shouldUpdateCustomModels = true;
+  }
+
+  logseq.updateSettings({ [addKey]: "" });
+};
+
+const collectRemovedModels = (
+  newSettings: Record<string, unknown>,
+  idScope: string,
+  models: string[],
+): string[] => {
+  const removed: string[] = [];
+  for (const modelName of models) {
+    const removeKey = `remove_custom_model_${idScope}_${modelName}`;
+    if (newSettings[removeKey] === true) {
+      removed.push(modelName);
+      logseq.updateSettings({ [removeKey]: false });
+    }
+  }
+  return removed;
+};
+
+const removeBuiltinModels = (ctx: SettingsChangeContext, provider: (typeof PROVIDERS)[number]) => {
+  const models = ctx.customModels[provider.id] || [];
+  const removed = collectRemovedModels(ctx.newSettings, provider.id, models);
+
+  if (removed.length > 0) {
+    ctx.customModels[provider.id] = ctx.customModels[provider.id].filter((m) => !removed.includes(m));
+    ctx.shouldUpdateCustomModels = true;
+  }
+};
+
+const syncBuiltinProvider = (ctx: SettingsChangeContext, provider: (typeof PROVIDERS)[number]) => {
+  const enableKey = `enable_provider_${provider.id}`;
+  if (ctx.newSettings[enableKey] !== ctx.oldSettings[enableKey]) {
+    ctx.shouldReconfigure = true;
+  }
+
+  syncBuiltinModelToggles(ctx, provider);
+  handleAddedBuiltinModel(ctx, provider);
+  removeBuiltinModels(ctx, provider);
+};
+
+const syncBuiltinProviderSettings = (ctx: SettingsChangeContext) => {
+  for (const provider of PROVIDERS) {
+    syncBuiltinProvider(ctx, provider);
+  }
+};
+
+const addCompatModel = (ctx: SettingsChangeContext, providerId: string): boolean => {
+  const addKey = `add_custom_model_${providerId}`;
+  const newModelName = trimmedString(ctx.newSettings[addKey]);
+  if (!newModelName) return false;
+
+  if (!ctx.customModels[providerId]) {
+    ctx.customModels[providerId] = [];
+  }
+
+  let added = false;
+  if (!ctx.customModels[providerId].includes(newModelName)) {
+    ctx.customModels[providerId].push(newModelName);
+    added = true;
+  }
+
+  logseq.updateSettings({ [addKey]: "" });
+  return added;
+};
+
+const syncCompatModelAddRemove = (ctx: SettingsChangeContext, providerId: string): boolean => {
+  let updated = addCompatModel(ctx, providerId);
+
+  const compatModels = ctx.customModels[providerId] || [];
+  const removed = collectRemovedModels(ctx.newSettings, providerId, compatModels);
+  if (removed.length > 0) {
+    ctx.customModels[providerId] = ctx.customModels[providerId].filter((m) => !removed.includes(m));
+    updated = true;
+  }
+  return updated;
+};
+
+const syncCompatProviderModels = (ctx: SettingsChangeContext) => {
+  for (const compat of ctx.compatProviders) {
+    if (syncCompatModelAddRemove(ctx, `${OPENAI_COMPAT_ID_PREFIX}${compat.id}`)) {
+      ctx.shouldUpdateCustomModels = true;
+    }
+  }
+};
+
+const addCompatProvider = (ctx: SettingsChangeContext) => {
+  const newCompatLabel = trimmedString(ctx.newSettings["add_compat_provider_label"]);
+  if (ctx.newSettings["add_compat_provider_confirm"] !== true) return;
+
+  if (!newCompatLabel) {
+    // Reset the toggle if fired without a label
+    logseq.updateSettings({ add_compat_provider_confirm: false });
+    return;
+  }
+
+  const newCompatId = generateUniqueCompatProviderId(newCompatLabel, ctx.compatProviders);
+  ctx.compatProviders.push({ id: newCompatId, label: newCompatLabel });
+  ctx.shouldUpdateCompatProviders = true;
+  logseq.updateSettings({ add_compat_provider_label: "", add_compat_provider_confirm: false });
+};
+
+const removeCompatProviders = (ctx: SettingsChangeContext) => {
+  const providersToRemove: string[] = [];
+  for (const compat of ctx.compatProviders) {
+    const removeKey = `remove_compat_provider_${compat.id}`;
+    if (ctx.newSettings[removeKey] === true) {
+      providersToRemove.push(compat.id);
+      logseq.updateSettings({ [removeKey]: false });
+    }
+  }
+
+  if (providersToRemove.length > 0) {
+    ctx.compatProviders = ctx.compatProviders.filter((p) => !providersToRemove.includes(p.id));
+    ctx.shouldUpdateCompatProviders = true;
+  }
+};
+
+const syncCompatProviderList = (ctx: SettingsChangeContext) => {
+  ctx.compatProviders = parseOpenAICompatProviders(ctx.newSettings);
+
+  // Check for openai_compat_providers list change (triggers reconfigure)
+  if (ctx.newSettings["openai_compat_providers"] !== ctx.oldSettings["openai_compat_providers"]) {
+    ctx.shouldReconfigure = true;
+  }
+
+  addCompatProvider(ctx);
+  removeCompatProviders(ctx);
+};
+
+const persistCustomModelsIfChanged = (ctx: SettingsChangeContext): boolean => {
+  if (!ctx.shouldUpdateCustomModels) return false;
+  logseq.updateSettings({ custom_models: JSON.stringify(ctx.customModels) });
+  return true;
+};
+
+const persistCompatProvidersIfChanged = (ctx: SettingsChangeContext): boolean => {
+  if (!ctx.shouldUpdateCompatProviders) return false;
+  logseq.updateSettings({ openai_compat_providers: JSON.stringify(ctx.compatProviders) });
+  return true;
+};
+
+const refreshSchemaIfNeeded = (ctx: SettingsChangeContext) => {
+  if (ctx.shouldReconfigure) {
+    console.log("Settings schema affecting configuration changed, refreshing schema...");
+    configureSettings();
+  }
+};
+
+const handleSettingsChanged = (
+  newSettings: Record<string, unknown>,
+  oldSettings: Record<string, unknown>,
+) => {
+  const ctx = createChangeContext(newSettings, oldSettings);
+
+  // Check for provider enable/disable changes and apply custom model edits
+  syncBuiltinProviderSettings(ctx);
+
+  if (persistCustomModelsIfChanged(ctx)) return;
+
+  // ---- Handle OpenAI Compatible providers ----
+  syncCompatProviderList(ctx);
+
+  if (persistCompatProvidersIfChanged(ctx)) return;
+
+  // Add/remove custom models for each compatible provider
+  syncCompatProviderModels(ctx);
+
+  if (persistCustomModelsIfChanged(ctx)) return;
+
+  refreshSchemaIfNeeded(ctx);
 };
 
 export const setupSettings = () => {
@@ -554,162 +635,5 @@ export const setupSettings = () => {
   configureSettings();
 
   // Re-configure when settings change
-  logseq.onSettingsChanged((newSettings, oldSettings) => {
-    let shouldReconfigure = false;
-    let shouldUpdateCustomModels = false;
-
-    // Parse custom models
-    let customModels: Record<string, string[]> = {};
-    try {
-      customModels = JSON.parse(newSettings["custom_models"] || "{}");
-    } catch (e) {
-      console.error("Failed to parse custom_models", e);
-    }
-
-    // Check for provider enable/disable changes
-    if (newSettings["custom_models"] !== oldSettings["custom_models"]) {
-      shouldReconfigure = true;
-    }
-
-    for (const provider of PROVIDERS) {
-      const key = `enable_provider_${provider.id}`;
-      if (newSettings[key] !== oldSettings[key]) {
-        shouldReconfigure = true;
-      }
-
-      // Check for built-in model enable/disable changes
-      for (const model of provider.models) {
-        const modelKey = `enable_model_${model.value}`;
-        if (newSettings[modelKey] !== oldSettings[modelKey]) {
-          shouldReconfigure = true;
-        }
-      }
-
-      // Check for "Add New Model"
-      const addKey = `add_custom_model_${provider.id}`;
-      const newModelName = newSettings[addKey];
-      if (newModelName && newModelName.trim() !== "") {
-        if (!customModels[provider.id]) {
-          customModels[provider.id] = [];
-        }
-        const name = newModelName.trim();
-        if (!customModels[provider.id].includes(name)) {
-          customModels[provider.id].push(name);
-          shouldUpdateCustomModels = true;
-        }
-
-        logseq.updateSettings({ [addKey]: "" });
-      }
-
-      // Check for "Remove Custom Model"
-      const providerCustomModels = customModels[provider.id] || [];
-      const modelsToRemove: string[] = [];
-      for (const modelName of providerCustomModels) {
-        const removeKey = `remove_custom_model_${provider.id}_${modelName}`;
-        if (newSettings[removeKey] === true) {
-          modelsToRemove.push(modelName);
-          logseq.updateSettings({ [removeKey]: false });
-        }
-      }
-
-      if (modelsToRemove.length > 0) {
-        customModels[provider.id] = customModels[provider.id].filter(
-          (m) => !modelsToRemove.includes(m),
-        );
-        shouldUpdateCustomModels = true;
-      }
-    }
-
-    if (shouldUpdateCustomModels) {
-      logseq.updateSettings({ custom_models: JSON.stringify(customModels) });
-      return;
-    }
-
-    // ---- Handle OpenAI Compatible providers ----
-    let compatProviders = parseOpenAICompatProviders(newSettings);
-    let shouldUpdateCompatProviders = false;
-
-    // Check for openai_compat_providers list change (triggers reconfigure)
-    if (newSettings["openai_compat_providers"] !== oldSettings["openai_compat_providers"]) {
-      shouldReconfigure = true;
-    }
-
-    // Add new compatible provider — only when the confirm toggle is explicitly turned on
-    const newCompatLabel = ((newSettings["add_compat_provider_label"] as string) || "").trim();
-    const confirmAdd = newSettings["add_compat_provider_confirm"] === true;
-    if (confirmAdd && newCompatLabel) {
-      const newCompatId = generateUniqueCompatProviderId(newCompatLabel, compatProviders);
-      compatProviders.push({ id: newCompatId, label: newCompatLabel });
-      shouldUpdateCompatProviders = true;
-      logseq.updateSettings({ add_compat_provider_label: "", add_compat_provider_confirm: false });
-    } else if (confirmAdd && !newCompatLabel) {
-      // Reset the toggle if fired without a label
-      logseq.updateSettings({ add_compat_provider_confirm: false });
-    }
-
-    // Remove a compatible provider
-    const providersToRemove: string[] = [];
-    for (const compat of compatProviders) {
-      const removeKey = `remove_compat_provider_${compat.id}`;
-      if (newSettings[removeKey] === true) {
-        providersToRemove.push(compat.id);
-        logseq.updateSettings({ [removeKey]: false });
-      }
-    }
-    if (providersToRemove.length > 0) {
-      compatProviders = compatProviders.filter(
-        (p: OpenAICompatProviderMeta) => !providersToRemove.includes(p.id),
-      );
-      shouldUpdateCompatProviders = true;
-    }
-
-    if (shouldUpdateCompatProviders) {
-      logseq.updateSettings({ openai_compat_providers: JSON.stringify(compatProviders) });
-      return;
-    }
-
-    // Add/remove custom models for each compatible provider
-    let shouldUpdateCompatModels = false;
-    for (const compat of compatProviders) {
-      const providerId = `${OPENAI_COMPAT_ID_PREFIX}${compat.id}`;
-
-      const addKey = `add_custom_model_${providerId}`;
-      const newModelName = ((newSettings[addKey] as string) || "").trim();
-      if (newModelName) {
-        if (!customModels[providerId]) customModels[providerId] = [];
-        if (!customModels[providerId].includes(newModelName)) {
-          customModels[providerId].push(newModelName);
-          shouldUpdateCompatModels = true;
-        }
-        logseq.updateSettings({ [addKey]: "" });
-      }
-
-      const compatModels = customModels[providerId] || [];
-      const compatModelsToRemove: string[] = [];
-      for (const modelName of compatModels) {
-        const removeKey = `remove_custom_model_${providerId}_${modelName}`;
-        if (newSettings[removeKey] === true) {
-          compatModelsToRemove.push(modelName);
-          logseq.updateSettings({ [removeKey]: false });
-        }
-      }
-      if (compatModelsToRemove.length > 0) {
-        customModels[providerId] = customModels[providerId].filter(
-          (m) => !compatModelsToRemove.includes(m),
-        );
-        shouldUpdateCompatModels = true;
-      }
-    }
-
-    if (shouldUpdateCompatModels) {
-      logseq.updateSettings({ custom_models: JSON.stringify(customModels) });
-      return;
-    }
-    // ---- end OpenAI Compatible providers ----
-
-    if (shouldReconfigure) {
-      console.log("Settings schema affecting configuration changed, refreshing schema...");
-      configureSettings();
-    }
-  });
+  logseq.onSettingsChanged(handleSettingsChanged);
 };

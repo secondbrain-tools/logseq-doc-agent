@@ -1,7 +1,5 @@
 import type { ComponentInjector, LogseqApi, StyleInjector } from "../ports";
 import { InjectionPosition } from "../../domain/logseq";
-import MergeControls from "../../ui/components/merge/MergeControls.svelte";
-import PageMergeToolbar from "../../ui/components/merge/PageMergeToolbar.svelte";
 import type { MergeEntity } from "../../domain/merge/entity";
 import { mount, unmount } from "svelte";
 import { MergeState } from "./merge-state.svelte";
@@ -237,13 +235,13 @@ export class InjectMergesUseCase {
     return container;
   }
 
-  private showPageToolbar(mergeCount: number) {
+  private async showPageToolbar(mergeCount: number) {
     const container = this.getToolbarContainer();
 
     if (!container) {
       console.warn("[InjectMerges] Toolbar container not found, will retry...");
       // Retry after a short delay (registerUIItem may still be processing)
-      setTimeout(() => this.showPageToolbar(mergeCount), 200);
+      setTimeout(() => void this.showPageToolbar(mergeCount), 200);
       return;
     }
 
@@ -254,6 +252,11 @@ export class InjectMergesUseCase {
     if (!this.pageToolbarApp) {
       // Create shared state
       this.mergeState = new MergeState(mergeCount);
+
+      // Dynamic import breaks the services <-> usecase <-> component import cycle.
+      const { default: PageMergeToolbar } = await import(
+        "../../ui/components/merge/PageMergeToolbar.svelte"
+      );
 
       this.pageToolbarApp = mount(PageMergeToolbar, {
         target: container,
@@ -340,14 +343,20 @@ export class InjectMergesUseCase {
       const mergeData = this.parseMergeData(block);
       if (mergeData) {
         mergeData.currentContent = this.getCleanContent(block.content);
-        this.doInject(element, blockId, mergeData);
+        await this.doInject(element, blockId, mergeData);
       }
     } catch (e) {
       console.error("[InjectMerges] Error processing element:", e);
     }
   }
 
-  private doInject(element: HTMLElement, blockId: string, mergeData: MergeEntity) {
+  private async doInject(element: HTMLElement, blockId: string, mergeData: MergeEntity) {
+    // Dynamic import breaks the services <-> usecase <-> component import cycle;
+    // the component must load on demand at injection time.
+    const { default: MergeControls } = await import(
+      "../../ui/components/merge/MergeControls.svelte"
+    );
+
     // Inject the component
     const mainContainer = element.querySelector(".block-main-container");
     if (mainContainer) {

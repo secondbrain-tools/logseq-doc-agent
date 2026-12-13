@@ -1,4 +1,9 @@
-import type { BlockEvaluation, CriterionResult, Issue } from "../../../domain/evaluation/entity";
+import type {
+  BlockEvaluation,
+  CriterionResult,
+  Issue,
+  UserFeedback,
+} from "../../../domain/evaluation/entity";
 import type { ContextScope } from "../../../domain/evaluation/issue-reply.types";
 import { Services } from "../../../services";
 import {
@@ -26,6 +31,37 @@ export function getSeverity(score: number): "excellent" | "good" | "warning" | "
   if (score > 2) return "warning";
   return "bad";
 }
+type FeedbackType = "reply" | "change_proposal" | "done" | "self_suggestion";
+
+function createFeedback(type: FeedbackType, text: string) {
+  return {
+    type,
+    text: text.trim(),
+    created_at: new Date().toISOString(),
+  };
+}
+
+/**
+ * Optimistically appends a feedback entry to the in-memory evaluation copy
+ * (the matching criterion/issue), returning the updated clone.
+ */
+function appendFeedbackToEvaluation(
+  evaluationData: BlockEvaluation,
+  criterionId: string,
+  issueIdx: number,
+  feedback: { type: string; text: string; created_at: string },
+): BlockEvaluation {
+  const cloned = JSON.parse(JSON.stringify(evaluationData));
+  for (const res of cloned.results) {
+    if (res.criterion_id === criterionId && res.issues?.[issueIdx]) {
+      const issue = res.issues[issueIdx] as Issue; // Cast to bypass strict type error if any
+      if (!issue.user_feedback) issue.user_feedback = [];
+      issue.user_feedback.push(feedback as any); // To be safe with generated type from Zod
+      break;
+    }
+  }
+  return cloned;
+}
 
 export async function saveFeedback(
   blockId: string | undefined,
@@ -37,11 +73,7 @@ export async function saveFeedback(
 ): Promise<BlockEvaluation> {
   if (!text.trim()) return evaluationData;
 
-  const newFeedback = {
-    type,
-    text: text.trim(),
-    created_at: new Date().toISOString(),
-  };
+  const newFeedback = createFeedback(type, text);
 
   if (blockId) {
     Services.instance.evaluationReviewService
@@ -50,16 +82,7 @@ export async function saveFeedback(
   }
 
   // Optimistically update
-  const cloned = JSON.parse(JSON.stringify(evaluationData));
-  for (const res of cloned.results) {
-    if (res.criterion_id === criterionId && res.issues?.[issueIdx]) {
-      const issue = res.issues[issueIdx] as Issue; // Cast to bypass strict type error if any
-      if (!issue.user_feedback) issue.user_feedback = [];
-      issue.user_feedback.push(newFeedback as any); // To be safe with generated type from Zod
-      break;
-    }
-  }
-  return cloned;
+  return appendFeedbackToEvaluation(evaluationData, criterionId, issueIdx, newFeedback);
 }
 
 export async function deleteFeedback(
@@ -140,11 +163,7 @@ export async function toggleIssueDone(
     return deleteFeedback(blockId, criterionId, issueIdx, doneFeedbackIdx, evaluationData);
   } else {
     // Add done feedback
-    const newFeedback = {
-      type: "done" as const,
-      text: "Issue marked as done",
-      created_at: new Date().toISOString(),
-    };
+    const newFeedback = createFeedback("done", "Issue marked as done");
 
     if (blockId) {
       Services.instance.evaluationReviewService
@@ -152,16 +171,7 @@ export async function toggleIssueDone(
         .catch((err) => console.error("Failed to mark issue done:", err));
     }
 
-    const cloned = JSON.parse(JSON.stringify(evaluationData));
-    for (const res of cloned.results) {
-      if (res.criterion_id === criterionId && res.issues?.[issueIdx]) {
-        const issue = res.issues[issueIdx] as Issue;
-        if (!issue.user_feedback) issue.user_feedback = [];
-        issue.user_feedback.push(newFeedback as any);
-        break;
-      }
-    }
-    return cloned;
+    return appendFeedbackToEvaluation(evaluationData, criterionId, issueIdx, newFeedback);
   }
 }
 
@@ -233,37 +243,159 @@ export async function setSuggestionStatus(
  *
  * Returns the UUID of the matching block, or null if not found.
  */
+type BlockInfo = { body: string; childUuids: string[] };
+type LogseqBlockInfo = { content?: string; children?: { uuid?: string }[] };
+type LogseqGlobal = {
+  Editor?: {
+    getBlock(uuid: string, opts: { includeChildren: boolean }): Promise<LogseqBlockInfo | null>;
+  };
+};
+
+/** Fetches a block's body content and child UUIDs, or null when unavailable. */
+async function fetchBlockInfo(uuid: string): Promise<BlockInfo | null> {
+  // The logseq plugin API is injected on window; typed via LogseqGlobal above.
+  const win = window as unknown as { logseq?: LogseqGlobal };
+  const logseq = win.logseq;
+  if (!logseq?.Editor) return null;
+
+  try {
+    const block = await logseq.Editor.getBlock(uuid, { includeChildren: true });
+    if (!block) return null;
+
+    const { body } = splitContentAttributes(block.content || "");
+    const childUuids = (block.children ?? [])
+      .map((child) => child.uuid)
+      .filter((childUuid): childUuid is string => Boolean(childUuid));
+    return { body, childUuids };
+  } catch {
+    // skip blocks that can't be fetched
+    return null;
+  }
+}
+
 async function findBlockContainingText(
   startUuid: string,
   exactText: string,
 ): Promise<string | null> {
-  const logseq = (window as any).logseq;
-  if (!logseq) return null;
-
   // BFS over the block subtree
   const queue: string[] = [startUuid];
   while (queue.length > 0) {
     const uuid = queue.shift()!;
-    try {
-      const block = await logseq.Editor.getBlock(uuid, { includeChildren: true });
-      if (!block) continue;
+    const info = await fetchBlockInfo(uuid);
+    if (!info) continue;
 
-      const { body } = splitContentAttributes(block.content || "");
-      if (body.includes(exactText)) {
-        return uuid;
-      }
-
-      if (block.children && block.children.length > 0) {
-        for (const child of block.children) {
-          if (child.uuid) queue.push(child.uuid);
-        }
-      }
-    } catch {
-      // skip blocks that can't be fetched
+    if (info.body.includes(exactText)) {
+      return uuid;
     }
+    queue.push(...info.childUuids);
   }
 
   return null;
+}
+
+/**
+ * Step 1 of applySuggestion: locate the suggestion to apply within the
+ * evaluation data, or null when the criterion/issue/suggestion path is invalid.
+ */
+export function locateSuggestion(
+  evaluationData: BlockEvaluation,
+  criterionId: string,
+  issueIdx: number,
+  suggestionIdx: number,
+) {
+  for (const res of evaluationData.results) {
+    const suggestion =
+      res.criterion_id === criterionId
+        ? res.issues?.[issueIdx]?.suggestions?.[suggestionIdx]
+        : undefined;
+    if (suggestion) return suggestion;
+  }
+  return null;
+}
+
+/**
+ * Step 2 of applySuggestion: resolve the child block UUID when a raw source_id
+ * was provided, then find the block (or one of its children) containing the
+ * target text.
+ */
+async function resolveTargetBlock(blockId: string, rawSourceId: string | null | undefined, exact: string) {
+  const resolvedBlockId = (await resolveSourceIdToUuid(rawSourceId)) ?? blockId;
+  console.log(
+    `[applySuggestion] parentBlockId="${blockId}" rawSourceId="${rawSourceId}" => resolvedBlockId="${resolvedBlockId}"`,
+  );
+  return findBlockContainingText(resolvedBlockId, exact);
+}
+
+/**
+ * Step 3 of applySuggestion: replace `exact` with `proposedText` in the
+ * target block's body, persist the new content and merge metadata.
+ * Returns false (with a warning) when the text vanished between lookup and apply.
+ */
+async function applyTextReplacement(
+  targetBlockUuid: string,
+  exact: string,
+  proposedText: string,
+): Promise<boolean> {
+  const blockText = await Services.instance.logseqApi.Editor.getBlockText(targetBlockUuid);
+  console.log(
+    `[applySuggestion] blockText (${blockText.length} chars): "${blockText.substring(0, 120)}${blockText.length > 120 ? "..." : ""}"`,
+  );
+
+  const { body: currentBody, properties: existingPropsStr } = splitContentAttributes(blockText);
+
+  if (!currentBody.includes(exact)) {
+    // Should not happen since findBlockContainingText already verified inclusion
+    console.warn(
+      `[applySuggestion] Unexpected: text vanished from block "${targetBlockUuid}" between lookup and apply.`,
+    );
+    return false;
+  }
+
+  const newBody = currentBody.replace(exact, proposedText);
+  const existingMergeData = extractExistingMergeData(blockText);
+  const base = existingMergeData?.base || currentBody;
+
+  const mergeData: MergeEntity = {
+    type: "update",
+    base: base,
+  };
+
+  const newContent = existingPropsStr ? existingPropsStr + "\n" + newBody : newBody;
+
+  await Services.instance.logseqApi.Editor.updateBlock(targetBlockUuid, newContent);
+  await Services.instance.logseqApi.upsertBlockProperty(
+    targetBlockUuid,
+    LDA_MERGE_PROPERTY,
+    JSON.stringify(mergeData),
+  );
+  return true;
+}
+
+/**
+ * Step 4 of applySuggestion: mark the suggestion accepted and the issue
+ * resolved, then clear any highlight preview since the text just changed.
+ */
+async function markSuggestionApplied(
+  blockId: string | undefined,
+  criterionId: string,
+  issueIdx: number,
+  suggestionIdx: number,
+  evaluationData: BlockEvaluation,
+): Promise<BlockEvaluation> {
+  let updatedData = await setSuggestionStatus(
+    blockId,
+    criterionId,
+    issueIdx,
+    suggestionIdx,
+    "accepted",
+    evaluationData,
+  );
+  updatedData = await setIssueStatus(blockId, criterionId, issueIdx, "resolved", updatedData);
+
+  // Clear any highlight preview since text just changed
+  Services.instance.evidenceHighlightService.clearPreview();
+
+  return updatedData;
 }
 
 export async function applySuggestion(
@@ -276,23 +408,10 @@ export async function applySuggestion(
 ): Promise<BlockEvaluation | null> {
   if (!blockId) return null;
 
-  let targetSuggestion = null;
-  let targetSelector = null;
+  const targetSuggestion = locateSuggestion(evaluationData, criterionId, issueIdx, suggestionIdx);
+  const exact = targetSuggestion?.selector?.exact;
 
-  // 1. Find the suggestion and its exact text to be replaced
-  for (const res of evaluationData.results) {
-    if (
-      res.criterion_id === criterionId &&
-      res.issues?.[issueIdx] &&
-      res.issues[issueIdx].suggestions?.[suggestionIdx]
-    ) {
-      targetSuggestion = res.issues[issueIdx].suggestions[suggestionIdx];
-      targetSelector = targetSuggestion.selector;
-      break;
-    }
-  }
-
-  if (!targetSuggestion || !targetSuggestion.proposed_text || !targetSelector?.exact) {
+  if (!targetSuggestion || !targetSuggestion.proposed_text || !exact) {
     console.error(
       "Suggestion cannot be applied automatically (missing proposed_text or selector.exact).",
       targetSuggestion,
@@ -300,74 +419,24 @@ export async function applySuggestion(
     return null;
   }
 
-  // Resolve the child block UUID if a raw source_id was provided.
-  // Falls back to the parent blockId when not resolvable.
-  const resolvedBlockId = (await resolveSourceIdToUuid(rawSourceId)) ?? blockId;
-  console.log(
-    `[applySuggestion] parentBlockId="${blockId}" rawSourceId="${rawSourceId}" => resolvedBlockId="${resolvedBlockId}"`,
-  );
-
   try {
-    // 2. Find the block that actually contains the target text.
-    // The resolved block may be a parent; if so, walk its children to find the right one.
-    const targetBlockUuid = await findBlockContainingText(resolvedBlockId, targetSelector.exact);
+    const targetBlockUuid = await resolveTargetBlock(blockId, rawSourceId, exact);
     if (!targetBlockUuid) {
       console.warn(
-        `[applySuggestion] Target text not found in block "${resolvedBlockId}" or any of its children. exact="${targetSelector.exact}"`,
+        `[applySuggestion] Target text not found in block with source_id "${rawSourceId}" or any of its children. exact="${exact}"`,
       );
       return null;
     }
     console.log(`[applySuggestion] Target text found in block "${targetBlockUuid}"`);
 
-    const blockText = await Services.instance.logseqApi.Editor.getBlockText(targetBlockUuid);
-    console.log(
-      `[applySuggestion] blockText (${blockText.length} chars): "${blockText.substring(0, 120)}${blockText.length > 120 ? "..." : ""}"`,
-    );
-
-    const { body: currentBody, properties: existingPropsStr } = splitContentAttributes(blockText);
-
-    // 3. Perform string replacement on the body
-    if (!currentBody.includes(targetSelector.exact)) {
-      // Should not happen since findBlockContainingText already verified inclusion
-      console.warn(
-        `[applySuggestion] Unexpected: text vanished from block "${targetBlockUuid}" between lookup and apply.`,
-      );
-    } else {
-      const newBody = currentBody.replace(targetSelector.exact, targetSuggestion.proposed_text);
-
-      const existingMergeData = extractExistingMergeData(blockText);
-      const base = existingMergeData?.base || currentBody;
-
-      const mergeData: MergeEntity = {
-        type: "update",
-        base: base,
-      };
-
-      const newContent = existingPropsStr ? existingPropsStr + "\n" + newBody : newBody;
-
-      await Services.instance.logseqApi.Editor.updateBlock(targetBlockUuid, newContent);
-      await Services.instance.logseqApi.upsertBlockProperty(
-        targetBlockUuid,
-        LDA_MERGE_PROPERTY,
-        JSON.stringify(mergeData),
-      );
-    }
-
-    // 5. Update state to accepted and resolved
-    let updatedData = await setSuggestionStatus(
+    await applyTextReplacement(targetBlockUuid, exact, targetSuggestion.proposed_text);
+    return await markSuggestionApplied(
       blockId,
       criterionId,
       issueIdx,
       suggestionIdx,
-      "accepted",
       evaluationData,
     );
-    updatedData = await setIssueStatus(blockId, criterionId, issueIdx, "resolved", updatedData);
-
-    // Clear any highlight preview since text just changed
-    Services.instance.evidenceHighlightService.clearPreview();
-
-    return updatedData;
   } catch (err) {
     console.error("Failed to apply suggestion:", err);
     return null;
@@ -418,11 +487,7 @@ export async function savePreCommitmentSuggestion(
 ): Promise<BlockEvaluation> {
   if (!text.trim()) return evaluationData;
 
-  const feedback = {
-    type: "self_suggestion" as const,
-    text: text.trim(),
-    created_at: new Date().toISOString(),
-  };
+  const feedback = createFeedback("self_suggestion", text);
 
   if (blockId) {
     Services.instance.evaluationReviewService
@@ -430,16 +495,73 @@ export async function savePreCommitmentSuggestion(
       .catch((err) => console.error("Failed to save self-suggestion:", err));
   }
 
-  const cloned = JSON.parse(JSON.stringify(evaluationData));
-  for (const res of cloned.results) {
-    if (res.criterion_id === criterionId && res.issues?.[issueIdx]) {
-      const issue = res.issues[issueIdx] as Issue;
-      if (!issue.user_feedback) issue.user_feedback = [];
-      issue.user_feedback.push(feedback as any);
-      break;
-    }
+  return appendFeedbackToEvaluation(evaluationData, criterionId, issueIdx, feedback);
+}
+
+/**
+ * Whether an issue counts as done: explicitly resolved, or carrying legacy
+ * "done" feedback.
+ */
+export function isIssueDone(issue: Issue | undefined): boolean {
+  return issue?.status === "resolved" || issue?.user_feedback?.some((fb) => fb.type === "done") || false;
+}
+
+/** Index of the legacy "done" feedback entry, or -1 when absent. */
+export function findDoneFeedbackIdx(issue: Issue | undefined): number {
+  return issue?.user_feedback?.findIndex((fb) => fb.type === "done") ?? -1;
+}
+
+/** Whether the issue carries a change proposal from the user. */
+export function hasChangeProposal(issue: Issue | undefined): boolean {
+  return issue?.user_feedback?.some((fb) => fb.type === "change_proposal") ?? false;
+}
+
+/**
+ * Decides what pressing the done/resolved toggle should do for an issue.
+ * Pure decision logic; callers perform the resulting status/feedback updates.
+ */
+export function planDoneToggle(
+  issue: Issue,
+  isDone: boolean,
+  doneFeedbackIdx: number,
+): "reopen" | "reopenAndClean" | "resolve" {
+  if (issue.status === "resolved" || issue.status === "ignored" || isDone) {
+    return isDone && doneFeedbackIdx >= 0 ? "reopenAndClean" : "reopen";
   }
-  return cloned;
+  return "resolve";
+}
+
+/**
+ * Next active suggestion preview index: clicking the currently active
+ * suggestion deselects it, clicking another one selects it.
+ */
+export function nextSuggestionPreview(
+  activeIdx: number | null,
+  clickedIdx: number,
+): number | null {
+  return activeIdx === clickedIdx ? null : clickedIdx;
+}
+
+/** Human label for a feedback type as shown in the feedback header. */
+export function feedbackTypeLabel(type: string): string {
+  return type === "ai_reply" ? "🤖 AI Reply" : type.replace("_", " ");
+}
+
+/** Placeholder text for the feedback input of the given type. */
+export function feedbackPlaceholder(type: "reply" | "change_proposal"): string {
+  return type === "reply" ? "Add your reply (sends to AI)..." : "What would you change?";
+}
+
+/** Submit button label for the feedback input of the given type. */
+export function feedbackSubmitLabel(type: "reply" | "change_proposal"): string {
+  return type === "reply" ? "Send to AI" : "Save Proposal";
+}
+
+/** Non-done feedback entries paired with their original index. */
+export function visibleFeedback(issue: Issue | undefined): { fb: UserFeedback; i: number }[] {
+  return (issue?.user_feedback ?? [])
+    .map((fb, i) => ({ fb, i }))
+    .filter((item) => item.fb.type !== "done");
 }
 
 export function genericClick(node: HTMLElement, fn: (e?: MouseEvent) => void) {

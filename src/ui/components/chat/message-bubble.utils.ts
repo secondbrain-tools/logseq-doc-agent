@@ -8,6 +8,48 @@ export function findToolResult(
   return message.parts.find((p) => p.type === "tool_result" && p.toolCallId === toolCallId);
 }
 
+// Extract quoted content from our new return messages
+function extractQuote(s: string): string {
+  const match = s.match(/"([^"]+)"/);
+  return match ? match[1] : "";
+}
+
+type ToolSummaryArgs = { id?: string; content?: string };
+type ToolSummaryHandler = (
+  args: ToolSummaryArgs,
+  output: string,
+  truncate: (s: string) => string,
+) => string;
+
+function getBlockSummary(args: ToolSummaryArgs, output: string): string {
+  let blockContent = output;
+  try {
+    const parsed = JSON.parse(output);
+    if (parsed.content) blockContent = parsed.content;
+  } catch {}
+  // If it's just block content string
+  if (output && !output.startsWith("{")) blockContent = output;
+  return blockContent ? `"${blockContent}"` : args.id ? `#${args.id}` : "";
+}
+
+function setBlockSummary(args: ToolSummaryArgs, _output: string, truncate: (s: string) => string) {
+  return args.content ? `"${truncate(args.content)}"` : "";
+}
+
+function removedBlockSummary(args: ToolSummaryArgs, output: string, truncate: (s: string) => string) {
+  const content = truncate(extractQuote(output));
+  return content ? `"${content}"` : args.id ? `#${args.id}` : "";
+}
+
+const toolSummaryHandlers: Record<string, ToolSummaryHandler> = {
+  addBlock: setBlockSummary,
+  updateBlock: setBlockSummary,
+  deleteBlock: removedBlockSummary,
+  moveBlock: removedBlockSummary,
+  getBlock: getBlockSummary,
+  getLogseqDocument: () => "current page",
+};
+
 export function getToolSummary(part: MessagePart, result?: any): string {
   const args = part.toolArgs || {};
   const output =
@@ -15,42 +57,8 @@ export function getToolSummary(part: MessagePart, result?: any): string {
       ? result.toolResult
       : JSON.stringify(result?.toolResult || "");
   const truncate = (s: string) => (s.length > 50 ? s.slice(0, 50) + "…" : s);
-
-  // Helper to extract quoted content from our new return messages
-  const extractQuote = (s: string) => {
-    const match = s.match(/"([^"]+)"/);
-    return match ? match[1] : "";
-  };
-
-  switch (part.toolName) {
-    case "addBlock":
-    case "updateBlock":
-      return args.content ? `"${truncate(args.content)}"` : "";
-
-    case "deleteBlock":
-      const delContent = extractQuote(output);
-      return delContent ? `"${truncate(delContent)}"` : args.id ? `#${args.id}` : "";
-
-    case "moveBlock":
-      const movContent = extractQuote(output);
-      return movContent ? `"${truncate(movContent)}"` : args.id ? `#${args.id}` : "";
-
-    case "getBlock":
-      let blockContent = output;
-      try {
-        const parsed = JSON.parse(output);
-        if (parsed.content) blockContent = parsed.content;
-      } catch {}
-      // If it's just block content string
-      if (output && !output.startsWith("{")) blockContent = output;
-      return blockContent ? `"${truncate(blockContent)}"` : args.id ? `#${args.id}` : "";
-
-    case "getLogseqDocument":
-      return "current page";
-
-    default:
-      return "";
-  }
+  const handler = part.toolName ? toolSummaryHandlers[part.toolName] : undefined;
+  return handler ? handler(args, output, truncate) : "";
 }
 
 // --- Grouping Logic ---
@@ -62,7 +70,7 @@ export type ToolSubGroup = {
   label: string;
 };
 
-export type ToolGroup = {
+type ToolGroup = {
   type: "tool_group";
   subgroups: ToolSubGroup[];
   collapsed: boolean;

@@ -1,4 +1,4 @@
-export interface RootPageConfig {
+interface RootPageConfig {
   version: number;
   text: string;
 }

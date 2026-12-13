@@ -116,6 +116,11 @@ The page `logseq-doc-agent`in graph acts as entrypoint for logseq.
 
 ## Development
 
+### OpenSpec
+
+Use the [OpenSpec workflow](openspec/README.md) to plan changes with the project's
+DDD schema, arc42 architecture handbook, and user documentation.
+
 ### Environment Matrix
 
 The project currently uses three isolated Logseq runtime contexts:

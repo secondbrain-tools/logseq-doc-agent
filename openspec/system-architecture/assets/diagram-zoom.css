@@ -1,0 +1,87 @@
+.lda-diagram-preview > svg {
+  cursor: zoom-in;
+}
+
+.lda-diagram-enlarge {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.lda-diagram-button {
+  display: grid;
+  place-items: center;
+  inline-size: 4.4rem;
+  block-size: 4.4rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.lda-diagram-button:hover {
+  background: var(--sidebar-bg);
+}
+
+.lda-diagram-button:focus-visible,
+.lda-diagram-enlarge:focus-visible + .lda-diagram-preview,
+.lda-diagram-viewport:focus-visible {
+  outline: 2px solid var(--links);
+  outline-offset: 2px;
+}
+
+.lda-diagram-dialog {
+  box-sizing: border-box;
+  inline-size: calc(100% - 2rem);
+  max-block-size: calc(100dvh - 2rem);
+  padding: 1.6rem;
+  border: 1px solid var(--sidebar-spacer);
+  border-radius: 0.6rem;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 1rem 4rem rgb(0 0 0 / 30%);
+  font-size: 1.6rem;
+}
+
+.lda-diagram-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 1.6rem;
+}
+
+.lda-diagram-dialog::backdrop {
+  background: rgb(0 0 0 / 58%);
+}
+
+.lda-diagram-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.2rem;
+}
+
+.lda-diagram-header > h2 {
+  margin: 0;
+  font-size: 1.25em;
+}
+
+.lda-diagram-viewport {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.lda-diagram-viewport > svg {
+  display: block;
+  inline-size: clamp(min(var(--lda-diagram-width), 100rem), 100%, calc(1.5 * var(--lda-diagram-width)));
+  max-inline-size: none !important; /* Override Mermaid's inline max-width. */
+  block-size: auto;
+  margin-inline: auto;
+}
+

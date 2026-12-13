@@ -1,3 +1,17 @@
+# OpenSpec
+
+For OpenSpec changes, read [the project workflow](openspec/README.md), the selected
+schema's architecture and documentation policies, and the affected baseline or
+code before planning. Use `ddd+arc42+user-doc`; keep planning in the selected
+change and map the actual use case, ports, adapters, composition, and checks.
+Do not invent specs, domain concepts, or ADRs to fill templates.
+
+During Apply, preserve the requirement baseline, maintained models, ADR records
+and status, and catalog. Only deliver descriptive documentation explicitly mapped
+by the change. Integrate and archive only with separate authorization: reconcile
+the baseline, publish required companions explicitly, and run the closure check
+before the final archive move. Native archive does not enforce that check.
+
 # Structure
 
 ```

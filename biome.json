@@ -34,6 +34,14 @@
     "ignoreUnknown": true,
     "maxSize": 2097152
   },
+  "overrides": [
+    {
+      "includes": [".changeset/*.md", "!.changeset/README.md"],
+      "formatter": {
+        "enabled": false
+      }
+    }
+  ],
   "assist": {
     "actions": {
       "source": {

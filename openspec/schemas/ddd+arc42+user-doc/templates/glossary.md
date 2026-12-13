@@ -39,7 +39,7 @@ can differ. Follow documentation-policy.md for review signals and exceptions. --
 <!-- Optional: only meanings explicitly shared across contexts. -->
 
 | Term | Kind | Context / scope | Authoritative definition | Clarification / mapped name (only if useful) |
-| --- | --- | --- | --- | --- |
+| ---- | ---- | --------------- | ------------------------ | -------------------------------------------- |
 
 ## Bounded contexts
 
@@ -48,14 +48,14 @@ can differ. Follow documentation-policy.md for review signals and exceptions. --
 <!-- Repeat for actual contexts in alphabetical order; sort each table's terms. -->
 
 | Term | Kind | Context / scope | Authoritative definition | Clarification / mapped name (only if useful) |
-| --- | --- | --- | --- | --- |
+| ---- | ---- | --------------- | ------------------------ | -------------------------------------------- |
 
 ## Technical terms
 
 <!-- Optional: useful technical terms, not a second domain vocabulary. -->
 
 | Term | Kind | Context / scope | Authoritative definition | Clarification / mapped name (only if useful) |
-| --- | --- | --- | --- | --- |
+| ---- | ---- | --------------- | ------------------------ | -------------------------------------------- |
 
 <!-- Include important concepts AND named processes/use cases, actions, relationships,
 states/outcomes and events where relevant; omit empty categories and template rows.

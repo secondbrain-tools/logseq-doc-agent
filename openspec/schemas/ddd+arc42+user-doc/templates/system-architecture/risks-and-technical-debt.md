@@ -6,7 +6,7 @@ concrete architectural uncertainty and consequences, not an unbounded cleanup ba
 ## Risks and debt register
 
 | Risk / debt | Evidence or assumption | Consequence and affected scope | Responsible party | Existing follow-up / decision |
-| --- | --- | --- | --- | --- |
+| ----------- | ---------------------- | ------------------------------ | ----------------- | ----------------------------- |
 
 <!-- Separate observed problems, uncertain exposure, accepted trade-offs, and missing
 evidence. Cite actual review or source context; do not invent owners or priorities.

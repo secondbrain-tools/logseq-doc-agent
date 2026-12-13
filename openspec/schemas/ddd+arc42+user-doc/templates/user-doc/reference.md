@@ -4,9 +4,9 @@
 
 ## Overview
 
-| Setting or option | Purpose | Details |
-| --- | --- | --- |
-| {Exact name} | {Short explanation} | {Link to its detailed entry} |
+| Setting or option | Purpose             | Details                      |
+| ----------------- | ------------------- | ---------------------------- |
+| {Exact name}      | {Short explanation} | {Link to its detailed entry} |
 
 <!-- Use a topic-specific filename; related settings/commands may stay together.
 Split by reader need when discovery suffers, not by a universal size limit.
@@ -18,14 +18,14 @@ independently maintaining the same defaults. No fabricated options or defaults. 
 
 {Meaning and when it is relevant. Explain necessary terms without renaming identifiers.}
 
-| Property | Value or explanation |
-| --- | --- |
-| Type and allowed values | {Include units and relevant constraints} |
-| Required / default | {Verified default or no default; distinguish missing and empty} |
-| Scope and access | {Who may change it; user/project/system scope where relevant} |
-| Where it is set | {Verified file, field, environment key, or other source} |
-| Precedence | {Which source wins when several apply, if relevant} |
-| When it takes effect | {Immediate, reload, restart, or another verified condition} |
+| Property                | Value or explanation                                            |
+| ----------------------- | --------------------------------------------------------------- |
+| Type and allowed values | {Include units and relevant constraints}                        |
+| Required / default      | {Verified default or no default; distinguish missing and empty} |
+| Scope and access        | {Who may change it; user/project/system scope where relevant}   |
+| Where it is set         | {Verified file, field, environment key, or other source}        |
+| Precedence              | {Which source wins when several apply, if relevant}             |
+| When it takes effect    | {Immediate, reload, restart, or another verified condition}     |
 
 ### Example
 

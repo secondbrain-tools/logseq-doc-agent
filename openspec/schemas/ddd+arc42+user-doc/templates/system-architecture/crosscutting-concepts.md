@@ -6,7 +6,7 @@ approaches actually relevant to this system, not a mandatory catalog of patterns
 ## Shared approaches and ownership
 
 | Concern | Approach and scope | Authoritative owner / decision | Evidence or limitation |
-| --- | --- | --- | --- |
+| ------- | ------------------ | ------------------------------ | ---------------------- |
 
 <!-- Possible topics include security boundaries, observability, configuration, error
 handling, data consistency, or testing, but only describe the actual system. Keep

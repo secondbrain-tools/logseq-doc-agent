@@ -9,8 +9,8 @@ first operation failed; retain any documented restrictions on repetition.}
 
 ## Check the cause
 
-| What you can check | What that result means | Safe next step |
-| --- | --- | --- |
+| What you can check               | What that result means     | Safe next step         |
+| -------------------------------- | -------------------------- | ---------------------- |
 | {Verified symptom or diagnostic} | {Supported interpretation} | {Action or next check} |
 
 <!-- Distinguish confirmed causes from possibilities. A short decision diagram may

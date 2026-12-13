@@ -21,7 +21,7 @@ one-to-one. Summarize internal context relationships here or link a context map.
 ## Responsibilities and local views
 
 | Responsibility / scope | Role | Provided / consumed contracts, when present | Local view / evidence |
-| --- | --- | --- | --- |
+| ---------------------- | ---- | ------------------------------------------- | --------------------- |
 
 <!-- Contexts express coherent business meaning; technical-capabilities/ contains
 independently meaningful technical responsibilities. System-owned components need

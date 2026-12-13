@@ -24,20 +24,20 @@ constraints name their source; team choices belong in architectural decision rec
 
 ## Reading order
 
-| arc42 topic | Page / authoritative source | What the reader should learn |
-| --- | --- | --- |
-| 1. Introduction and goals | [Goals and stakeholders](goals-and-stakeholders.md) | Purpose, outcomes, priorities, and their responsible sources |
-| 2. Constraints | [Constraints](constraints.md) | Binding restrictions, scope, and implications |
-| 3. Context and scope | [System context](system-context.md) | External boundary, actors, and neighboring systems |
-| 4. Solution strategy | [Solution strategy](solution-strategy.md) | How key choices address goals and constraints |
-| 5. Building blocks | [Building blocks](building-blocks.md) | Major responsibilities and their relationships |
-| 6. Runtime | [Runtime](runtime.md) | Representative interactions and significant failure behavior |
-| 7. Deployment | [Deployment](deployment.md) | Execution arrangements and relevant environment differences |
-| 8. Crosscutting concepts | [Crosscutting concepts](crosscutting-concepts.md) | Shared implementation approaches and their owners |
-| 9. Decisions | [Architectural decisions](architectural-decisions.md) | Navigation to real scoped records and their actual status |
-| 10. Quality requirements | [Quality requirements](quality-requirements.md) | Important quality scenarios and authoritative obligations |
-| 11. Risks and debt | [Risks and technical debt](risks-and-technical-debt.md) | Uncertainties, consequences, and tracked follow-up |
-| 12. Glossary | [Glossary](glossary.md) | Shared terms and links to context-specific meanings |
+| arc42 topic               | Page / authoritative source                             | What the reader should learn                                 |
+| ------------------------- | ------------------------------------------------------- | ------------------------------------------------------------ |
+| 1. Introduction and goals | [Goals and stakeholders](goals-and-stakeholders.md)     | Purpose, outcomes, priorities, and their responsible sources |
+| 2. Constraints            | [Constraints](constraints.md)                           | Binding restrictions, scope, and implications                |
+| 3. Context and scope      | [System context](system-context.md)                     | External boundary, actors, and neighboring systems           |
+| 4. Solution strategy      | [Solution strategy](solution-strategy.md)               | How key choices address goals and constraints                |
+| 5. Building blocks        | [Building blocks](building-blocks.md)                   | Major responsibilities and their relationships               |
+| 6. Runtime                | [Runtime](runtime.md)                                   | Representative interactions and significant failure behavior |
+| 7. Deployment             | [Deployment](deployment.md)                             | Execution arrangements and relevant environment differences  |
+| 8. Crosscutting concepts  | [Crosscutting concepts](crosscutting-concepts.md)       | Shared implementation approaches and their owners            |
+| 9. Decisions              | [Architectural decisions](architectural-decisions.md)   | Navigation to real scoped records and their actual status    |
+| 10. Quality requirements  | [Quality requirements](quality-requirements.md)         | Important quality scenarios and authoritative obligations    |
+| 11. Risks and debt        | [Risks and technical debt](risks-and-technical-debt.md) | Uncertainties, consequences, and tracked follow-up           |
+| 12. Glossary              | [Glossary](glossary.md)                                 | Shared terms and links to context-specific meanings          |
 
 ## Minimum views and selected detail
 

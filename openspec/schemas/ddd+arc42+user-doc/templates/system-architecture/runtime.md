@@ -7,7 +7,7 @@ case or copy every local sequence diagram into a second editable source. -->
 ## Scenario selection
 
 | Scenario / question | Why architecturally significant | Authoritative local/shared view | Current or proposed |
-| --- | --- | --- | --- |
+| ------------------- | ------------------------------- | ------------------------------- | ------------------- |
 
 <!-- Choose relevant success and failure paths: cross-owner coordination, transaction
 boundaries, asynchronous work, retries, concurrency, or partial failure where present.

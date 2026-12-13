@@ -7,7 +7,7 @@ constraints. Existing code does not establish the historical reasons for a choic
 ## Strategic choices
 
 | Goal / constraint source | Architectural approach | Responsible scope / ADR | Implemented or proposed |
-| --- | --- | --- | --- |
+| ------------------------ | ---------------------- | ----------------------- | ----------------------- |
 
 <!-- Select important choices, not every library or class. An accepted ADR and
 implemented behavior are separate facts. Link real decisions and explain missing

@@ -38,7 +38,6 @@ The optional catalog records contract consumption, not code dependencies or task
 order. Add owners only when real main specs exist; use ddd.py/check.py for their
 existing structural checks. Architecture checks belong to the project's toolchain.
 
-
 The arc42 component provides optional system-wide views under
 openspec/system-architecture/. Its README owns navigation; local details and the
 implementation map stay with their owners. Update affected descriptive handbook
@@ -50,4 +49,3 @@ and troubleshooting templates at the selected root (user-doc/ by default). Actua
 reader needs determine topics and grouping; installation/setup are not excluded.
 No fixed tree, one-file-per-type or one-task-per-file rule applies. Apply delivers
 mapped descriptive sources/checks; protected references use the base handoff.
-

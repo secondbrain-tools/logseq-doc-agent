@@ -8,7 +8,7 @@ actual records; do not invent accepted history or assumed alternatives. -->
 ## Decision index
 
 | ADR ID and title | Responsible scope | Actual decision status | Record reference | Implementation / relevant change |
-| --- | --- | --- | --- | --- |
+| ---------------- | ----------------- | ---------------------- | ---------------- | -------------------------------- |
 
 <!-- Individual records use architectural-decisions/ at their responsible context,
 technical-capability, or system scope. Proposed native-change records can remain in

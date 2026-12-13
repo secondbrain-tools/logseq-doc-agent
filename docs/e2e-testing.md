@@ -21,23 +21,23 @@ graph TD
 
 ### Key Components
 
-| File                                | Purpose                                                  |
-| ----------------------------------- | -------------------------------------------------------- |
-| `playwright.config.ts`              | Configures the Electron test project                     |
-| `scripts/run-e2e.ts`                | Resolves the requested Logseq channel and launches tests |
-| `tests/e2e/electron/global-setup.ts`| Validates/init-checks runtime and seeds the test graph   |
-| `tests/e2e/electron/`               | Electron integration tests                               |
-| `tests/e2e/electron/runtime.ts`     | Loads the generated runtime configuration for each test  |
+| File                                 | Purpose                                                  |
+| ------------------------------------ | -------------------------------------------------------- |
+| `playwright.config.ts`               | Configures the Electron test project                     |
+| `scripts/run-e2e.ts`                 | Resolves the requested Logseq channel and launches tests |
+| `tests/e2e/electron/global-setup.ts` | Validates/init-checks runtime and seeds the test graph   |
+| `tests/e2e/electron/`                | Electron integration tests                               |
+| `tests/e2e/electron/runtime.ts`      | Loads the generated runtime configuration for each test  |
 
 ## NPM Scripts
 
-| Script             | Command                               | Description                                              |
-| ------------------ | ------------------------------------- | -------------------------------------------------------- |
-| `test:e2e`         | `tsx scripts/run-e2e.ts legacy`       | Default E2E run on the `legacy` channel                  |
-| `test:e2e:legacy`  | `tsx scripts/run-e2e.ts legacy`       | Explicit `legacy` channel run                            |
-| `test:e2e:db`      | `tsx scripts/run-e2e.ts db`           | Explicit `db` channel run                                |
-| `test:e2e:debug`   | `PWDEBUG=1 tsx scripts/run-e2e.ts legacy` | Debug the `legacy` channel in headed Playwright mode |
-| `test:e2e:ui`      | `tsx scripts/run-e2e.ts legacy --ui`  | Open Playwright UI for the `legacy` channel              |
+| Script            | Command                                   | Description                                          |
+| ----------------- | ----------------------------------------- | ---------------------------------------------------- |
+| `test:e2e`        | `tsx scripts/run-e2e.ts legacy`           | Default E2E run on the `legacy` channel              |
+| `test:e2e:legacy` | `tsx scripts/run-e2e.ts legacy`           | Explicit `legacy` channel run                        |
+| `test:e2e:db`     | `tsx scripts/run-e2e.ts db`               | Explicit `db` channel run                            |
+| `test:e2e:debug`  | `PWDEBUG=1 tsx scripts/run-e2e.ts legacy` | Debug the `legacy` channel in headed Playwright mode |
+| `test:e2e:ui`     | `tsx scripts/run-e2e.ts legacy --ui`      | Open Playwright UI for the `legacy` channel          |
 
 Use `legacy` for the normal local workflow. Run `db` when you need channel coverage or when you are changing code that can diverge across Logseq storage backends.
 
@@ -174,13 +174,13 @@ Both directories are `.gitignore`'d.
 
 ## Troubleshooting
 
-| Problem                        | Solution                                                                                |
-| ------------------------------ | --------------------------------------------------------------------------------------- |
+| Problem                        | Solution                                                                                 |
+| ------------------------------ | ---------------------------------------------------------------------------------------- |
 | `LOGSEQ_EXECUTABLE is not set` | Run tests through `npm run test:e2e:legacy` or `npm run test:e2e:db`, not raw Playwright |
-| `Runtime config not found`     | Global setup failed — check `logseq-environments/e2e/<channel>/runtime.json` exists     |
-| Tests hang on Electron launch  | Increase `timeout` in config; ensure no other Logseq instance is running                |
-| `test:e2e:ui` shows no tests   | Make sure specs are in `tests/e2e/electron/` and end with `.spec.ts`                    |
-| Trace not recorded             | Traces are only captured on first retry; set `trace: "on"` temporarily to always record |
+| `Runtime config not found`     | Global setup failed — check `logseq-environments/e2e/<channel>/runtime.json` exists      |
+| Tests hang on Electron launch  | Increase `timeout` in config; ensure no other Logseq instance is running                 |
+| `test:e2e:ui` shows no tests   | Make sure specs are in `tests/e2e/electron/` and end with `.spec.ts`                     |
+| Trace not recorded             | Traces are only captured on first retry; set `trace: "on"` temporarily to always record  |
 
 ---
 

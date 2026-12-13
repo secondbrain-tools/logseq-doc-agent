@@ -150,6 +150,7 @@ const heading = chatFrame.locator(".lda-response-section-heading").first();
 - **Cause**: Playwright `window.locator()` only searches the **main document**. The Logseq plugin renders message bubbles and response sections inside a **plugin iframe** (`<iframe id="logseq-doc-agent">`), which is a separate document.
 - **Fix**: Use `window.frameLocator('iframe[id*="logseq-doc-agent"]')` for all elements inside the plugin iframe. See the [Two-Document DOM Layout](#two-document-dom-layout) section for the full mapping.
 - **Diagnosis trick**: Run this in the test to confirm the element lives in the iframe:
+
   ```typescript
   await window.evaluate(() => {
     const iframe = document.querySelector('iframe[id*="logseq-doc-agent"]');

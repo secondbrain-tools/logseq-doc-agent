@@ -7,7 +7,7 @@ externally imposed restriction or invent mandatory technologies from current cod
 ## Binding restrictions
 
 | Constraint | Source / authority | Scope | Design implication | Review or check |
-| --- | --- | --- | --- | --- |
+| ---------- | ------------------ | ----- | ------------------ | --------------- |
 
 <!-- Examples of categories, not asserted requirements: platform, organizational,
 interoperability, licensing, or compliance restrictions. Include only evidence-backed

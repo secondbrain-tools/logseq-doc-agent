@@ -30,14 +30,14 @@ Separate authorized integration must merge requirements, explicitly publish nece
 companions, and reconcile dependent links/maps before closure. Archive guidance is
 advisory; project CI/wrappers provide the actual gate.
 
-
 ## arc42 support
+
 [System architecture templates](system-architecture/README.md) provide optional
 system-wide views. Use affected pages only; the DDD base owns boundary policy,
 implementation-map requirements and the shared integration/closure lifecycle.
 
 ## User documentation support
+
 [Reader-focused templates](user-doc/README.md) are reusable content types, not fixed
 handbook chapters. Audience, granularity and check rules come from the base
 [documentation policy](documentation-policy.md); select only useful topics.
-

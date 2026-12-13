@@ -10,6 +10,11 @@
   "linter": {
     "enabled": false
   },
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
   "files": {
     "includes": [
       "src/**",
@@ -21,6 +26,7 @@
       "**/*.js",
       "!dist/**",
       "!logseq-environments/**",
+      "!tests/graph-template/**",
       "!tests/styles/style.css",
       "!tests/logseq-sim-lib.js",
       "!tests/logseq-mock-api.js"

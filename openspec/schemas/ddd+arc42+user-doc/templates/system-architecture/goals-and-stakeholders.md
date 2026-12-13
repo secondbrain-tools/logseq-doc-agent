@@ -13,7 +13,7 @@ or requirements. Separate agreed outcomes from proposals and inferred motivation
 ## Stakeholders and outcomes
 
 | Stakeholder / responsible source | Outcome or concern | Source / decision reference | Status or uncertainty |
-| --- | --- | --- | --- |
+| -------------------------------- | ------------------ | --------------------------- | --------------------- |
 
 <!-- Use actual roles or people when known. Do not invent priorities or approvals. -->
 

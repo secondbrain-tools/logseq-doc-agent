@@ -41,8 +41,8 @@ final archive move. The helper checks declared evidence, not semantic correctnes
 or authority. Wire required checks into project CI/wrappers; native command readiness
 and advisory guidance do not enforce them. Shared-store writes/deployment are separate.
 
-
 ### arc42 handbook
+
 Read affected openspec/system-architecture/ pages. Plan only relevant view changes;
 Apply delivers mapped descriptive handbook pages/navigation/assets outside the
 protected tree. Preserve actual ADR status and reference owned implementation maps.
@@ -51,6 +51,7 @@ integration handoff. Check source meaning, links and rendering separately; neith
 a rendered diagram nor an ADR index proves architecture conformance or acceptance.
 
 ### User documentation
+
 Use the base documentation policy for readers, coherent units and check classes.
 Installation/setup, operation, integration and use are in scope when relevant to
 the actual readers; do not enforce separate books or a universal directory tree.
@@ -60,4 +61,3 @@ new paragraphs. Resolve review signals with reasons; publish no unfilled starter
 Keep warnings at the action; do not invent interface details. Distinguish actual
 safe procedure tests from inspection/rendering. Base publication boundaries and
 closure reconciliation apply; this component does not authorize deployment.
-

@@ -25,6 +25,7 @@ The Electron MCP server uses an isolated environment in `logseq-environments/mcp
     Then close Logseq again.
 
 2.  **Start the MCP Server**:
+
     ```bash
     npm run start:mcp:legacy
     ```
@@ -79,6 +80,7 @@ Allows AI agents to interact with the Logseq UI simulator (`tests/logseq-sim.htm
 
 2.  **Run the MCP Command**:
     The AI client should be configured to run:
+
     ```bash
     npm run test:mcp
     ```
@@ -110,6 +112,7 @@ The Electron Playwright tests use a separate isolated environment in `logseq-env
     Then close Logseq again.
 
 2.  **Run E2E tests**:
+
     ```bash
     npm run test:e2e:legacy
     ```

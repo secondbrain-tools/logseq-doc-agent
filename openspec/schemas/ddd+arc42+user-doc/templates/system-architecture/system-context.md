@@ -17,7 +17,7 @@ State the view's question and label arrows; requests and responses do not determ
 inbound/outbound port ownership. Preserve observed/documented/proposed distinctions. -->
 
 | External actor / system | Interaction and purpose | Interface owner / source | Evidence or uncertainty |
-| --- | --- | --- | --- |
+| ----------------------- | ----------------------- | ------------------------ | ----------------------- |
 
 ## Scope exclusions and assumptions
 

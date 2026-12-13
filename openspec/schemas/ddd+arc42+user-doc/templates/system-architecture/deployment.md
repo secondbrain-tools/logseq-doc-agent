@@ -11,7 +11,7 @@ an intended arrangement; it is not evidence that a production deployment is runn
 ## Execution and environment mapping
 
 | Environment / node role | Executing software responsibilities | Boundary / dependency | Source and evidence limits |
-| --- | --- | --- | --- |
+| ----------------------- | ----------------------------------- | --------------------- | -------------------------- |
 
 <!-- Include or reference a deployment view where mapping or boundaries remain unclear.
 Identify relationship meanings and editable source; do not equate bounded contexts

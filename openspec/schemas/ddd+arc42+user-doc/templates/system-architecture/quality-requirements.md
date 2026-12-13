@@ -7,7 +7,7 @@ obligations/checks. It is not a second editable set of contractual numeric thres
 ## Priorities and sources
 
 | Quality concern | Stakeholder / source | Why architecturally significant | Owner or open ownership question |
-| --- | --- | --- | --- |
+| --------------- | -------------------- | ------------------------------- | -------------------------------- |
 
 <!-- Reference actual goals; identify assumptions instead of inventing service levels,
 security/compliance guarantees, workload expectations, or acceptance thresholds. -->
@@ -15,7 +15,7 @@ security/compliance guarantees, workload expectations, or acceptance thresholds.
 ## Representative quality scenarios
 
 | Situation / stimulus / environment | Required response reference | Owning obligation / measure reference | Verification evidence or gap |
-| --- | --- | --- | --- |
+| ---------------------------------- | --------------------------- | ------------------------------------- | ---------------------------- |
 
 <!-- Describe enough context to understand the scenario. Keep measurable thresholds
 in the responsible spec or existing authoritative source and link them; do not copy

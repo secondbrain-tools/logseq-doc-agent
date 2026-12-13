@@ -91,19 +91,19 @@ not an automatic archive hook. Do not rerun a non-idempotent native merge blindl
 ## Foundation acceptance checklist
 
 - [ ] The selected schema and effective instructions are verified; the concrete
-  implementation map describes actual modules, public boundaries and bindings.
+      implementation map describes actual modules, public boundaries and bindings.
 - [ ] Supplied concepts and processes have owned definitions and glossary references;
-  the index is grouped and alphabetically ordered. Code/tests/current docs preserve
-  their distinctions, or unresolved meaning is explicit.
+      the index is grouped and alphabetically ordered. Code/tests/current docs preserve
+      their distinctions, or unresolved meaning is explicit.
 - [ ] Core behavior is testable without the framework/infrastructure; affected real
-  adapters and production composition have appropriate executed checks, or a
-  precise not-applicable/blocked explanation for an unprovided business slice.
+      adapters and production composition have appropriate executed checks, or a
+      precise not-applicable/blocked explanation for an unprovided business slice.
 - [ ] Architecture checks scan real code, reject intended invalid fixtures, cover
-  the stack's dependency forms, and run with their controls in required CI checks.
+      the stack's dependency forms, and run with their controls in required CI checks.
 - [ ] Affected documentation/glossary has a navigable, audience-appropriate structure;
-  actual checks and reviewed exceptions are recorded. Unfilled starters are not
-  publishable; missing product evidence stays explicit rather than invented.
+      actual checks and reviewed exceptions are recorded. Unfilled starters are not
+      publishable; missing product evidence stays explicit rather than invented.
 - [ ] Actual test results, scope limits and protected-baseline comparisons are
-  recorded; the foundation has no unexplained silent skips.
+      recorded; the foundation has no unexplained silent skips.
 - [ ] Apply stops with honest integration status; later closure checks requirement
-  integration, companion publication and reconciled references separately.
+      integration, companion publication and reconciled references separately.

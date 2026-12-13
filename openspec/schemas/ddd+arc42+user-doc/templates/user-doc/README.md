@@ -23,13 +23,13 @@ acceptance and deployment are separate; this component grants no deployment auth
 
 ## Choose a type, then name the actual topic
 
-| Reader need | Reusable starter |
-| --- | --- |
-| Learn a first complete outcome with a controlled example | [Tutorial](tutorial.md) |
-| Complete a real task, including installation or configuration | [How-to](how-to.md) |
-| Look up exact settings, commands or supported options | [Reference](reference.md) |
-| Understand a concept or important limit | [Explanation](explanation.md) |
-| Recognize and safely recover from a problem | [Troubleshooting](troubleshooting.md) |
+| Reader need                                                   | Reusable starter                      |
+| ------------------------------------------------------------- | ------------------------------------- |
+| Learn a first complete outcome with a controlled example      | [Tutorial](tutorial.md)               |
+| Complete a real task, including installation or configuration | [How-to](how-to.md)                   |
+| Look up exact settings, commands or supported options         | [Reference](reference.md)             |
+| Understand a concept or important limit                       | [Explanation](explanation.md)         |
+| Recognize and safely recover from a problem                   | [Troubleshooting](troubleshooting.md) |
 
 Name pages for actual reader questions; template filenames are not required targets.
 A tutorial may connect installation, setup and first use. A reference may cover

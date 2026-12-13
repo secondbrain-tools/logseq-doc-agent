@@ -38,14 +38,14 @@ change being closed, not every archive against today's baseline.
 
 The receipt has these fields (see `templates/integration.json` for a pending starter):
 
-| Field | Required content |
-| --- | --- |
-| `version`, `change` | Receipt format `1`; active change name without archive date. |
-| `evidence` | Nonempty change-relative review/evidence file, normally `verification.md`. |
-| `inputs` | `{path, sha256}` for **every** file in the change except the receipt itself. Paths here are change-relative. This includes `.openspec.yaml` if present, all artifacts, drafts and evidence. |
-| `requirements` | `status`, `reason`, `files`. Every delta has `{source, target, sha256}`; source is change-relative and target is its exact `openspec/specs/.../spec.md`. The hash is of the final merged main spec, not the delta. Optional `action: retire` instead requires an absent main spec and `sha256: null`. |
-| `companions` | `status`, `reason`, `files`. Each row has `{action, source, target, sha256}`; action is `publish`, `reuse` or `remove`. Publish requires a snapshotted change-local source; reuse/remove use `source: null`. Targets are project-relative. Remove requires an absent target and `sha256: null`; other actions hash the final maintained target. A rename is remove plus publish. |
-| `reconciliation` | `status`, `reason`, `files`, `references`. Files are `{path, sha256}` for affected reviewed/updated maintained consumers, implementation maps, indexes or navigation. References are explicit project-relative durable file paths checked for existence; not Markdown URLs/anchors or code symbols. |
+| Field               | Required content                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version`, `change` | Receipt format `1`; active change name without archive date.                                                                                                                                                                                                                                                                                                                     |
+| `evidence`          | Nonempty change-relative review/evidence file, normally `verification.md`.                                                                                                                                                                                                                                                                                                       |
+| `inputs`            | `{path, sha256}` for **every** file in the change except the receipt itself. Paths here are change-relative. This includes `.openspec.yaml` if present, all artifacts, drafts and evidence.                                                                                                                                                                                      |
+| `requirements`      | `status`, `reason`, `files`. Every delta has `{source, target, sha256}`; source is change-relative and target is its exact `openspec/specs/.../spec.md`. The hash is of the final merged main spec, not the delta. Optional `action: retire` instead requires an absent main spec and `sha256: null`.                                                                            |
+| `companions`        | `status`, `reason`, `files`. Each row has `{action, source, target, sha256}`; action is `publish`, `reuse` or `remove`. Publish requires a snapshotted change-local source; reuse/remove use `source: null`. Targets are project-relative. Remove requires an absent target and `sha256: null`; other actions hash the final maintained target. A rename is remove plus publish. |
+| `reconciliation`    | `status`, `reason`, `files`, `references`. Files are `{path, sha256}` for affected reviewed/updated maintained consumers, implementation maps, indexes or navigation. References are explicit project-relative durable file paths checked for existence; not Markdown URLs/anchors or code symbols.                                                                              |
 
 Each section uses `complete`, `not-needed` (empty scope with a reviewed reason), or
 `pending`. The check rejects pending/failed states. With no deltas, requirements
@@ -347,11 +347,11 @@ validate navigation reachability exhaustively or assess audience/coherence.
 Adopt explicit supported tools/review methods for additional checks. Scope published
 content separately from template libraries, drafts, includes and history. Record:
 
-| Class | Project choice | Evidence |
-| --- | --- | --- |
-| Deterministic gate | Rule, tool/command, source/output scope, allowed exceptions | Actual failure/pass/skip; a violated required gate blocks completion |
-| Review signal | Content-specific size/growth/table/entry threshold or duplication signal | Split/consolidate or justified retention; no default hard quota |
-| Content/procedure review | Readers, relevant risk, safe environment, selected examples | Inspection vs executed procedure, outcome and limits |
+| Class                    | Project choice                                                           | Evidence                                                             |
+| ------------------------ | ------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| Deterministic gate       | Rule, tool/command, source/output scope, allowed exceptions              | Actual failure/pass/skip; a violated required gate blocks completion |
+| Review signal            | Content-specific size/growth/table/entry threshold or duplication signal | Split/consolidate or justified retention; no default hard quota      |
+| Content/procedure review | Readers, relevant risk, safe environment, selected examples              | Inspection vs executed procedure, outcome and limits                 |
 
 Measure editable units and rendered outputs appropriately; distinguish prose, code
 and tables. A unified export is not itself a giant-source violation. Link checks

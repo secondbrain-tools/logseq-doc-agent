@@ -69,10 +69,12 @@ Project Structure
 Styles must be manually injected into the main Logseq document to work in the Sidebar or Main UI.
 
 1.  **Import as Inline**: In `src/plugin/index.ts`:
+
     ```typescript
     import chatCSS from "../ui/styles/chat.css?inline";
     ```
 2.  **Inject**:
+
     ```typescript
     const cssContent = `${logseqCSS}\n${chatCSS}`;
     // Inject logic typically in setupPlugin() or style-injector utility
@@ -152,6 +154,7 @@ The `logseq_electron` MCP server provides a live bridge to a running Logseq inst
 - **Inspect UI Injections**: Use `mcp_logseq_electron_browser_snapshot` to see the accessibility tree and DOM structure of injected Svelte components. This is critical for verifying `ui_block_injection-mechanism.md` implementations.
 - **Verify Styles**: Take screenshots with `mcp_logseq_electron_browser_take_screenshot` to check `.lda-` prefixed styles and theme compatibility (Light/Dark mode).
 - **Query Runtime State**: Use `mcp_logseq_electron_browser_evaluate` to interact with `window.logseq.api`. Example:
+
   ```javascript
   // Check if the plugin is registered and has settings
   const settings = await window.logseq.settings;
